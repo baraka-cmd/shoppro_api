@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\Banner\BannerController;
 //use App\Http\Controllers\Api\FavoriteController;
 use App\Http\Controllers\Api\Dashboard\DashboardController;
 use App\Http\Controllers\Api\Admin\AdminOrderController;
+use App\Http\Controllers\Api\Admin\AdminShipmentDriverController;
 use App\Http\Controllers\Api\Admin\AdminReviewController;
 use App\Http\Controllers\Api\Admin\AdminStockController;
 use App\Http\Controllers\Api\Admin\AdminPromotionController;
@@ -24,7 +25,11 @@ use App\Http\Controllers\Api\Support\ContactController;
 use App\Http\Controllers\Api\Legal\LegalDocumentController;
 use App\Http\Controllers\Api\Review\ReviewController;
 use App\Http\Controllers\Api\Order\OrderController;
+use App\Http\Controllers\Api\Order\CustomerShipmentGpsController;
+use App\Http\Controllers\Api\Notification\CustomerNotificationController;
 use App\Http\Controllers\Api\Address\AddressController;
+use App\Http\Controllers\Api\Store\StoreController;
+use App\Http\Controllers\Api\Driver\DriverShipmentLocationController;
 
 
 
@@ -85,6 +90,13 @@ Route::prefix('v1')->group(function () {
         Route::get('/', [BannerController::class, 'index']);
         Route::get('/{id}', [BannerController::class, 'show']);
     });
+
+    // ============ BOUTIQUES PUBLIQUES ============
+    Route::prefix('stores')->group(function () {
+        Route::get('/', [StoreController::class, 'index']);
+        Route::get('/{slug}/products', [StoreController::class, 'products']);
+        Route::get('/{slug}', [StoreController::class, 'show']);
+    });
     
     
 });
@@ -92,7 +104,7 @@ Route::prefix('v1')->group(function () {
 // ============================================
 // 🔒 ROUTES PROTÉGÉES (AUTHENTIFICATION REQUISE)
 // ============================================
-Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
+Route::prefix('v1')->middleware(['auth:sanctum', 'user.active'])->group(function () {
     
     // ============ AUTHENTIFICATION ============
     Route::prefix('auth')->group(function () {
@@ -134,6 +146,7 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
         // LISTE ET CRÉATION
         // ============================================
         Route::get('/', [OrderController::class, 'index']);
+        Route::post('/quote', [OrderController::class, 'quote']);
         Route::post('/', [OrderController::class, 'store']);
 
         // ============================================
@@ -145,7 +158,16 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
         // ACTIONS
         // ============================================
         Route::post('/{id}/cancel', [OrderController::class, 'cancel']);
+        Route::post('/{id}/items/{itemId}/cancel', [OrderController::class, 'cancelItem']);
+        Route::post('/{id}/items/{itemId}/returns', [
+            \App\Http\Controllers\Api\Order\OrderItemReturnController::class,
+            'store',
+        ]);
         Route::get('/{id}/track', [OrderController::class, 'track']);
+        Route::get('/{id}/shipments/{shipmentId}/gps', [
+            CustomerShipmentGpsController::class,
+            'show',
+        ])->whereNumber(['id', 'shipmentId']);
 
 
 
@@ -155,13 +177,52 @@ Route::prefix('v1')->middleware('auth:sanctum')->group(function () {
         Route::get('/{id}/invoice', [OrderController::class, 'invoice']);
         Route::get('/by-number/{orderNumber}/invoice', [OrderController::class, 'invoiceByNumber']);
     });
+
+    // ============ NOTIFICATIONS CLIENT ============
+    Route::prefix('notifications')->group(function () {
+        Route::get('/', [CustomerNotificationController::class, 'index']);
+        Route::get('/unread-count', [CustomerNotificationController::class, 'unreadCount']);
+        Route::post('/mark-all-read', [CustomerNotificationController::class, 'markAllAsRead']);
+        Route::post('/{id}/read', [CustomerNotificationController::class, 'markAsRead']);
+        Route::post('/{id}/unread', [CustomerNotificationController::class, 'markAsUnread']);
+        Route::post('/{id}/restore', [CustomerNotificationController::class, 'restore']);
+        Route::delete('/', [CustomerNotificationController::class, 'clearAll']);
+        Route::delete('/{id}', [CustomerNotificationController::class, 'destroy']);
+    });
+
+    // ============ APPLICATION LIVREUR ============
+    Route::prefix('driver')
+        ->middleware('role:delivery_driver')
+        ->group(function () {
+            Route::get('/shipments', [
+                DriverShipmentLocationController::class,
+                'index',
+            ])->middleware('throttle:60,1');
+            Route::post('/shipments/{shipmentId}/start-delivery', [
+                DriverShipmentLocationController::class,
+                'startDelivery',
+            ])->whereNumber('shipmentId')->middleware('throttle:30,1');
+            Route::post('/shipments/{shipmentId}/location', [
+                DriverShipmentLocationController::class,
+                'store',
+            ])->whereNumber('shipmentId')->middleware('throttle:30,1');
+            Route::post('/shipments/{shipmentId}/stop-sharing', [
+                DriverShipmentLocationController::class,
+                'stopSharing',
+            ])->whereNumber('shipmentId')->middleware('throttle:30,1');
+        });
     
 });
 
 // ============================================
 // 👑 ROUTES ADMIN (RÔLE ADMIN REQUIS)
 // ============================================
-Route::prefix('v1/admin')->middleware(['auth:sanctum', 'role:admin'])->group(function () {
+Route::prefix('v1/admin')->middleware(['auth:sanctum', 'user.active', 'role:admin'])->group(function () {
+
+    Route::put('/shipments/{shipmentId}/driver', [
+        AdminShipmentDriverController::class,
+        'assign',
+    ])->whereNumber('shipmentId');
     
     // ============ GESTION DES PRODUITS ============
     Route::prefix('products')->group(function () {
@@ -285,10 +346,15 @@ Route::prefix('orders')->group(function () {
     Route::post('/{id}/confirm', [AdminOrderController::class, 'confirm']);
     Route::post('/{id}/process', [AdminOrderController::class, 'process']);
     Route::post('/{id}/ship', [AdminOrderController::class, 'ship']);
+    Route::post('/{id}/shipments/{shipmentId}/deliver', [AdminOrderController::class, 'deliverShipment']);
     Route::post('/{id}/deliver', [AdminOrderController::class, 'deliver']);
     Route::post('/{id}/cancel', [AdminOrderController::class, 'cancel']);
     Route::post('/{id}/refund', [AdminOrderController::class, 'refund']);
     Route::post('/{id}/return', [AdminOrderController::class, 'returnOrder']);
+    Route::post('/{id}/returns/{returnId}/review', [
+        \App\Http\Controllers\Api\Order\OrderItemReturnController::class,
+        'reviewByAdmin',
+    ]);
 
     // ============================================
     // ACTIONS SUR LE PAIEMENT
@@ -485,10 +551,17 @@ Route::prefix('legal/documents')->group(function () {
     Route::get('/{slug}', [LegalDocumentController::class, 'show']);
 });
 
+// Compatibilité avec les anciennes applications mobiles utilisant "document".
+Route::prefix('legal/document')->group(function () {
+    Route::get('/', [LegalDocumentController::class, 'index']);
+    Route::get('/type/{type}', [LegalDocumentController::class, 'showByType']);
+    Route::get('/{slug}', [LegalDocumentController::class, 'show']);
+});
+
 // ============================================
 // TICKETS DE SUPPORT (AUTHENTIFIÉES)
 // ============================================
-Route::middleware('auth:sanctum')->group(function () {
+Route::middleware(['auth:sanctum', 'user.active'])->group(function () {
     Route::prefix('support/tickets')->group(function () {
         Route::get('/', [SupportTicketController::class, 'index']);
         Route::post('/', [SupportTicketController::class, 'store']);
@@ -523,7 +596,7 @@ Route::middleware('auth:sanctum')->group(function () {
 //   - PAS de seller.active → un vendeur pending doit pouvoir soumettre son KYC
 // ============================================
 Route::prefix('v1/seller/profile')
-    ->middleware(['auth:sanctum', 'role:seller,admin'])
+    ->middleware(['auth:sanctum', 'user.active', 'role:seller,admin'])
     ->group(function () {
         Route::get('/', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'show']);
         Route::put('/', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'update']);
@@ -542,7 +615,7 @@ Route::prefix('v1/seller/profile')
 //   3. seller.active       → KYC vérifié + compte actif
 // ============================================
 Route::prefix('v1/seller')
-    ->middleware(['auth:sanctum', 'role:seller,admin', 'seller.active'])
+    ->middleware(['auth:sanctum', 'user.active', 'role:seller,admin', 'seller.active'])
     ->group(function () {
 
         // ============================================
@@ -582,7 +655,10 @@ Route::prefix('v1/seller')
                 ->middleware('ownership:product');
             Route::post('/{product}/images/reorder', [\App\Http\Controllers\Api\Seller\SellerProductController::class, 'reorderImages'])
                 ->middleware('ownership:product');
-            Route::post('/dismiss-onboarding', [SellerProfileController::class, 'dismissOnboarding']);
+            Route::post('/dismiss-onboarding', [
+                \App\Http\Controllers\Api\Seller\SellerProfileController::class,
+                'dismissOnboarding',
+            ]);
         });
 
         // ============================================
@@ -600,6 +676,10 @@ Route::prefix('v1/seller')
                 ->middleware('ownership:order');
             Route::post('/{order}/cancel', [\App\Http\Controllers\Api\Seller\SellerOrderController::class, 'cancel'])
                 ->middleware('ownership:order');
+            Route::post('/{order}/returns/{returnId}/review', [
+                \App\Http\Controllers\Api\Order\OrderItemReturnController::class,
+                'reviewBySeller',
+            ])->middleware('ownership:order');
         });
 
         // ============================================

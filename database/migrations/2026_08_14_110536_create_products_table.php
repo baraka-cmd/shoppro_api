@@ -100,7 +100,9 @@ return new class extends Migration
             $table->index('average_rating', 'idx_products_rating');
             $table->index(['category_id', 'is_active'], 'idx_products_category_active');
             $table->index(['price', 'discount_price'], 'idx_products_prices');
-            $table->fullText(['name', 'description'], 'idx_products_fulltext');
+            if (Schema::getConnection()->getDriverName() !== 'sqlite') {
+                $table->fullText(['name', 'description'], 'idx_products_fulltext');
+            }
         });
     }
 

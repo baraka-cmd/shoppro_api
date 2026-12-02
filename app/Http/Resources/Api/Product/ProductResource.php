@@ -4,6 +4,7 @@ namespace App\Http\Resources\Api\Product;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
+use App\Http\Resources\Api\Seller\PublicSellerResource;
 
 class ProductResource extends JsonResource
 {
@@ -79,6 +80,12 @@ class ProductResource extends JsonResource
                     'is_active' => $this->brand->is_active,
                     'is_featured' => $this->brand->is_featured,
                 ];
+            }),
+
+            'seller' => $this->whenLoaded('sellerProfile', function () {
+                return $this->sellerProfile
+                    ? PublicSellerResource::make($this->sellerProfile)
+                    : null;
             }),
             
             'images' => $this->whenLoaded('images', function () {

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Catalog\Category;
 use App\Models\Catalog\Product;
+use App\Http\Resources\Api\Product\ProductResource;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -98,8 +99,8 @@ class CategoryController extends Controller
         try {
             $category = Category::findOrFail($id);
 
-            $query = Product::with(['brand', 'images'])
-                           ->where('is_active', true)
+            $query = Product::with(['brand', 'images', 'sellerProfile'])
+                           ->visibleInMarketplace()
                            ->where('category_id', $category->id);
 
             // Filtre par prix
@@ -120,7 +121,7 @@ class CategoryController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Produits de la catégorie récupérés',
-                'data' => $products->items(),
+                'data' => ProductResource::collection($products->items()),
                 'pagination' => [
                     'total' => $products->total(),
                     'per_page' => $products->perPage(),

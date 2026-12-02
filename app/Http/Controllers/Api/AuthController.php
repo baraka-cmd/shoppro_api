@@ -113,6 +113,15 @@ class AuthController extends Controller
                 ],
             ], 401);
         }
+
+        if (!$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Ce compte est désactivé.',
+                'code' => 'ACCOUNT_INACTIVE',
+            ], 403);
+        }
+
         // ✅ Mettre à jour la dernière connexion
         $user->update(['last_login_at' => now()]);
 
@@ -774,6 +783,21 @@ public function refreshToken(Request $request)
                 'success' => false,
                 'message' => 'Utilisateur introuvable',
             ], 404);
+        }
+
+        if (!$user->is_active) {
+            $user->tokens()->delete();
+            RefreshToken::where('user_id', $user->id)
+                ->active()
+                ->get()
+                ->each
+                ->revoke();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Ce compte est désactivé.',
+                'code' => 'ACCOUNT_INACTIVE',
+            ], 403);
         }
 
         // Révoquer l'ancien token

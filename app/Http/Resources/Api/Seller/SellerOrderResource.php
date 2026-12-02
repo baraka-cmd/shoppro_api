@@ -292,6 +292,16 @@ class SellerOrderResource extends JsonResource
             'can_prepare'=> $canPrepare,
             'can_ship'   => $canShip,
             'can_cancel' => $canCancel,
+            'return_requests' => $item->returns->map(fn ($return) => [
+                'id' => $return->id,
+                'order_item_id' => $return->order_item_id,
+                'quantity' => (int) $return->quantity,
+                'reason' => $return->reason,
+                'status' => $return->status,
+                'review_note' => $return->review_note,
+                'requested_at' => $return->requested_at?->toIso8601String(),
+                'reviewed_at' => $return->reviewed_at?->toIso8601String(),
+            ])->values()->all(),
 
             // Horodatage
             'accepted_at' => $item->seller_accepted_at?->toIso8601String(),

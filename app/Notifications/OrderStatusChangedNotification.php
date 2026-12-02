@@ -11,7 +11,7 @@ use Illuminate\Notifications\Notification;
 /**
  * Notification : OrderStatusChangedNotification
  *
- * Notifie le client à chaque changement de statut de sa commande.
+ * Notifie le client à chaque changement de statut d'un colis ou retour.
  *
  * Événements supportés :
  *   - accepted  : Le vendeur a accepté la commande
@@ -21,9 +21,9 @@ use Illuminate\Notifications\Notification;
  *   - delivered : Le colis a été livré (bonus)
  *
  * Canaux :
- *   - Database (stockage en base pour l'app mobile)
  *   - Mail (email au client)
- *   - (FCM à ajouter en Phase 11+ quand Firebase sera branché)
+ *   - Le service client persiste séparément la notification in-app,
+ *     car la table notifications est une table applicative personnalisée.
  *
  * ⚠️ Queue :
  *   La notification est mise en queue pour ne pas bloquer la requête.
@@ -62,7 +62,7 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
     /**
      * L'ID du vendeur qui a déclenché l'événement.
      */
-    private int $sellerId;
+    private ?int $sellerId;
 
     /**
      * Données additionnelles (ex: tracking_number, carrier, reason...).
@@ -75,7 +75,7 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
     public function __construct(
         Order $order,
         string $event,
-        int $sellerId,
+        ?int $sellerId,
         array $extra = []
     ) {
         $this->order = $order;
@@ -92,14 +92,11 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
      */
     public function via(object $notifiable): array
     {
-        return ['database', 'mail'];
+        return ['mail'];
     }
 
     /**
-     * Représentation en base de données.
-     *
-     * → Utilisée par l'app Flutter pour afficher les notifications in-app.
-     * → Stockée dans la table `notifications` de Laravel.
+     * Payload in-app consommé par CustomerOrderNotificationService.
      *
      * @param object $notifiable
      * @return array<string, mixed>
@@ -136,6 +133,10 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
             ->line('**Numéro de commande :** ' . $this->order->order_number);
 
         // Ajout du tracking si expédié
+        $hasTrackingAction = $this->event === 'shipped'
+            && !empty($this->extra['tracking_url'])
+            && $this->isValidUrl($this->extra['tracking_url']);
+
         if ($this->event === 'shipped' && !empty($this->extra['tracking_number'])) {
             $mail->line('**Numéro de suivi :** ' . $this->extra['tracking_number']);
 
@@ -143,20 +144,33 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
                 $mail->line('**Transporteur :** ' . $this->upperCarrier($this->extra['carrier']));
             }
 
-            if (!empty($this->extra['tracking_url']) && $this->isValidUrl($this->extra['tracking_url'])) {
+            if ($hasTrackingAction) {
                 $mail->action('Suivre mon colis', $this->extra['tracking_url']);
             }
         }
 
-        // Ajout de la raison si annulé
+        // Ajout du motif si annulation ou décision de retour
         if ($this->event === 'cancelled' && !empty($this->extra['reason'])) {
             $mail->line('**Motif :** ' . $this->extra['reason']);
-            $mail->line('Un remboursement sera effectué sous 3-5 jours ouvrés.');
+        }
+
+        if (in_array($this->event, ['return_approved', 'return_rejected'], true)) {
+            $mail->line('**Article concerné :** #' . ($this->extra['order_item_id'] ?? ''));
+            $mail->line('**Quantité :** ' . ($this->extra['quantity'] ?? 0));
+            if (!empty($this->extra['review_note'])) {
+                $mail->line('**Réponse :** ' . $this->extra['review_note']);
+            }
         }
 
         $mail->line('Merci de votre confiance !')
-             ->action('Voir ma commande', config('app.frontend_url', config('app.url')) . '/orders/' . $this->order->id)
              ->salutation('L\'équipe ShopPro');
+
+        if (!$hasTrackingAction) {
+            $mail->action(
+                'Voir ma commande',
+                config('app.frontend_url', config('app.url')) . '/orders/' . $this->order->id,
+            );
+        }
 
         return $mail;
     }
@@ -171,11 +185,13 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
     private function getTitle(): string
     {
         return match ($this->event) {
-            'accepted'  => '✅ Votre commande a été acceptée',
-            'preparing' => '📦 Votre commande est en préparation',
-            'shipped'   => '🚚 Votre commande a été expédiée',
-            'delivered' => '🎉 Votre commande a été livrée',
-            'cancelled' => '❌ Votre commande a été annulée',
+            'accepted'  => '✅ Un vendeur a accepté vos articles',
+            'preparing' => '📦 Un colis est en préparation',
+            'shipped'   => '🚚 Un colis de votre commande a été expédié',
+            'delivered' => '🎉 Un colis de votre commande a été livré',
+            'cancelled' => '❌ Des articles de votre commande ont été annulés',
+            'return_approved' => '✅ Votre demande de retour a été approuvée',
+            'return_rejected' => '❌ Votre demande de retour a été refusée',
             default     => '📬 Mise à jour de votre commande',
         };
     }
@@ -189,11 +205,19 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
         $orderNumber = $this->order->order_number;
 
         return match ($this->event) {
-            'accepted'  => "Le vendeur {$sellerName} a accepté votre commande {$orderNumber}. Elle sera bientôt en préparation.",
-            'preparing' => "Votre commande {$orderNumber} est en cours de préparation par {$sellerName}.",
-            'shipped'   => "Votre commande {$orderNumber} a été expédiée par {$sellerName}. Numéro de suivi : " . ($this->extra['tracking_number'] ?? 'N/A'),
-            'delivered' => "Votre commande {$orderNumber} a été livrée. Nous espérons que tout vous convient !",
-            'cancelled' => "Votre commande {$orderNumber} a été annulée par {$sellerName}. Raison : " . ($this->extra['reason'] ?? 'Non spécifiée'),
+            'accepted'  => "La boutique {$sellerName} a accepté les articles de votre commande {$orderNumber}.",
+            'preparing' => "La boutique {$sellerName} prépare le colis de votre commande {$orderNumber}.",
+            'shipped'   => "Le colis de {$sellerName} pour la commande {$orderNumber} a été expédié. Numéro de suivi : " . ($this->extra['tracking_number'] ?? 'N/A'),
+            'delivered' => "Le colis de {$sellerName} pour la commande {$orderNumber} a été livré.",
+            'cancelled' => "La boutique {$sellerName} a annulé des articles de votre commande {$orderNumber}. Raison : " . ($this->extra['reason'] ?? 'Non spécifiée'),
+            'return_approved' => "La demande de retour de l’article #"
+                . ($this->extra['order_item_id'] ?? '')
+                . " (quantité : " . ($this->extra['quantity'] ?? 0)
+                . ") pour la commande {$orderNumber} a été approuvée.",
+            'return_rejected' => "La demande de retour de l’article #"
+                . ($this->extra['order_item_id'] ?? '')
+                . " (quantité : " . ($this->extra['quantity'] ?? 0)
+                . ") pour la commande {$orderNumber} a été refusée.",
             default     => "Le statut de votre commande {$orderNumber} a été mis à jour.",
         };
     }
@@ -209,6 +233,8 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
             'shipped'   => 'local_shipping',
             'delivered' => 'celebration',
             'cancelled' => 'cancel',
+            'return_approved' => 'assignment_return',
+            'return_rejected' => 'assignment_return',
             default     => 'notifications',
         };
     }
@@ -224,6 +250,8 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
             'shipped'   => '#3B82F6', // info
             'delivered' => '#10B981', // success
             'cancelled' => '#EF4444', // error
+            'return_approved' => '#10B981',
+            'return_rejected' => '#EF4444',
             default     => '#6B7280', // gray
         };
     }
@@ -237,6 +265,12 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
      */
     private function getSellerShopName(): string
     {
+        if (!empty($this->extra['seller_name'])) {
+            return (string) $this->extra['seller_name'];
+        }
+        if ($this->sellerId === null) {
+            return 'ShopPro';
+        }
         $seller = \App\Models\User::find($this->sellerId);
         return $seller?->sellerProfile?->shop_name ?? 'notre partenaire';
     }
@@ -248,6 +282,10 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
     {
         $data = [];
 
+        $data['shipment_id'] = $this->extra['shipment_id'] ?? null;
+        $data['seller_name'] = $this->extra['seller_name'] ?? $this->getSellerShopName();
+        $data['items_count'] = $this->extra['items_count'] ?? 0;
+
         if ($this->event === 'shipped') {
             $data['tracking_number'] = $this->extra['tracking_number'] ?? null;
             $data['carrier']         = $this->extra['carrier'] ?? null;
@@ -257,6 +295,12 @@ class OrderStatusChangedNotification extends Notification implements ShouldQueue
         if ($this->event === 'cancelled') {
             $data['reason'] = $this->extra['reason'] ?? null;
             $data['items_count'] = $this->extra['items_count'] ?? 0;
+        }
+
+        if (in_array($this->event, ['return_approved', 'return_rejected'], true)) {
+            $data['order_item_id'] = $this->extra['order_item_id'] ?? null;
+            $data['quantity'] = $this->extra['quantity'] ?? 0;
+            $data['review_note'] = $this->extra['review_note'] ?? null;
         }
 
         return $data;

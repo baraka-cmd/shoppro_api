@@ -17,7 +17,7 @@ class TicketMessage extends Model
      * @var array<string>
      */
     protected $fillable = [
-        'support_ticket_id',
+        'ticket_id',
         'user_id',
         'message',
         'attachment',
@@ -41,7 +41,7 @@ class TicketMessage extends Model
      */
     public function ticket(): BelongsTo
     {
-        return $this->belongsTo(SupportTicket::class, 'support_ticket_id');
+        return $this->belongsTo(SupportTicket::class, 'ticket_id');
     }
 
     /**

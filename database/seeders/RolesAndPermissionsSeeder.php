@@ -75,6 +75,13 @@ class RolesAndPermissionsSeeder extends Seeder
                 'is_system' => false,
             ],
             [
+                'name' => 'delivery_driver',
+                'display_name' => 'Livreur',
+                'description' => 'Met à jour les livraisons qui lui sont affectées',
+                'level' => 30,
+                'is_system' => true,
+            ],
+            [
                 'name' => 'client',
                 'display_name' => 'Client',
                 'description' => 'Achète des produits',

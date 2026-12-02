@@ -5,6 +5,7 @@ namespace App\Models\Order;
 use Illuminate\Database\Eloquent\Model;
 use App\Models\Catalog\Product;
 use App\Models\Catalog\ProductVariant;
+use App\Models\Seller\SellerProfile;
 
 class OrderItem extends Model
 {
@@ -24,6 +25,7 @@ class OrderItem extends Model
         'order_id',
         'product_id',
         'seller_id',
+        'order_shipment_id',
         'product_variant_id',
         'quantity',
         'unit_price',
@@ -40,6 +42,8 @@ class OrderItem extends Model
         'seller_status',
         'seller_accepted_at',
         'seller_shipped_at',
+        'cancellation_reason',
+        'cancelled_at',
         'is_returned',
         'return_date',
         'return_reason',
@@ -60,6 +64,7 @@ class OrderItem extends Model
         'return_date' => 'date',
         'seller_accepted_at' => 'datetime',
         'seller_shipped_at' => 'datetime',
+        'cancelled_at' => 'datetime',
         'is_returned' => 'boolean',
         'is_refunded' => 'boolean',
         'refund_amount' => 'float',
@@ -86,6 +91,16 @@ class OrderItem extends Model
         return $this->belongsTo(Order::class);
     }
 
+    public function shipment()
+    {
+        return $this->belongsTo(OrderShipment::class, 'order_shipment_id');
+    }
+
+    public function returns()
+    {
+        return $this->hasMany(OrderItemReturn::class, 'order_item_id');
+    }
+
     /**
      * Relation : L'élément concerne un produit
      * 
@@ -104,6 +119,24 @@ class OrderItem extends Model
     public function variant()
     {
         return $this->belongsTo(ProductVariant::class, 'product_variant_id');
+    }
+
+    public function restockPurchasedQuantity(): void
+    {
+        if ($this->product_variant_id !== null) {
+            $variant = ProductVariant::withTrashed()->find($this->product_variant_id);
+            if ($variant) {
+                $variant->incrementStock((int) $this->quantity);
+            }
+            return;
+        }
+
+        $this->product?->incrementStock((int) $this->quantity);
+    }
+
+    public function publicSellerProfile()
+    {
+        return $this->hasOne(SellerProfile::class, 'user_id', 'seller_id');
     }
 
     /**

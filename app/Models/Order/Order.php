@@ -36,6 +36,7 @@ class Order extends Model
         'total',
         'status',
         'payment_status',
+        'payment_method',
         'shipping_method',
         'tracking_number',
         'estimated_delivery_date',
@@ -152,6 +153,11 @@ class Order extends Model
     public function trackings()
     {
         return $this->hasMany(OrderTracking::class);
+    }
+
+    public function shipments()
+    {
+        return $this->hasMany(OrderShipment::class)->orderBy('id');
     }
 
     /**

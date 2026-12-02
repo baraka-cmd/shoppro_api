@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Catalog\Brand;
 use App\Models\Catalog\Product;
+use App\Http\Resources\Api\Product\ProductResource;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -112,8 +113,8 @@ class BrandController extends Controller
         try {
             $brand = Brand::findOrFail($id);
 
-            $query = Product::with(['category', 'images'])
-                           ->where('is_active', true)
+            $query = Product::with(['category', 'images', 'sellerProfile'])
+                           ->visibleInMarketplace()
                            ->where('brand_id', $brand->id);
 
             // Filtre par catégorie
@@ -139,7 +140,7 @@ class BrandController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Produits de la marque récupérés',
-                'data' => $products->items(),
+                'data' => ProductResource::collection($products->items()),
                 'pagination' => [
                     'total' => $products->total(),
                     'per_page' => $products->perPage(),

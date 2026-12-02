@@ -6,6 +6,8 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -20,8 +22,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // ============================================
         $middleware->alias([
             'role'          => \App\Http\Middleware\CheckRole::class,
+            'user.active'   => \App\Http\Middleware\EnsureUserIsActive::class,
             'seller.active' => \App\Http\Middleware\EnsureSellerIsActive::class,
-            'ownership'     => \App\Http\Middleware\EnsureOwnership::class,
+            'ownership'     => \App\Http\Middleware\EnsureSellerOwnership::class,
         ]);
 
         // ============================================
@@ -75,6 +78,26 @@ return Application::configure(basePath: dirname(__DIR__))
                     'message' => 'Ressource introuvable.',
                     'code'    => 'NOT_FOUND',
                 ], 404);
+            }
+        });
+
+        $exceptions->render(function (NotFoundHttpException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ressource introuvable.',
+                    'code'    => 'NOT_FOUND',
+                ], 404);
+            }
+        });
+
+        $exceptions->render(function (HttpExceptionInterface $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $e->getMessage() ?: 'La requête ne peut pas être traitée.',
+                    'code' => $e->getStatusCode() === 409 ? 'CONFLICT' : 'HTTP_ERROR',
+                ], $e->getStatusCode(), $e->getHeaders());
             }
         });
 

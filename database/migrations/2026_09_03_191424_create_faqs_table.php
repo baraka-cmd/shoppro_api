@@ -2,7 +2,9 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 return new class extends Migration
 {
@@ -11,29 +13,35 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::create('faqs', function (Blueprint $table) {
-            $table->id();
-            $table->foreignId('faq_category_id')
-                  ->nullable()
-                  ->constrained('faq_categories')
-                  ->nullOnDelete();
-            $table->string('question', 500);
-            $table->text('answer');
-            $table->string('slug', 550)->unique();
-            $table->boolean('is_active')->default(true);
-            $table->boolean('is_popular')->default(false);
-            $table->integer('sort_order')->default(0);
-            $table->integer('views_count')->default(0);
-            $table->integer('helpful_count')->default(0);
-            $table->timestamps();
-            $table->softDeletes();
-            
-            // Index
-            $table->index('is_active');
-            $table->index('is_popular');
-            $table->index('sort_order');
-            $table->index('faq_category_id');
-        });
+        if (!Schema::hasColumn('faqs', 'slug')) {
+            Schema::table('faqs', function (Blueprint $table) {
+                $table->string('slug', 550)->nullable()->unique();
+            });
+        }
+
+        if (!Schema::hasColumn('faqs', 'is_popular')) {
+            Schema::table('faqs', function (Blueprint $table) {
+                $table->boolean('is_popular')->default(false);
+            });
+        }
+
+        if (!Schema::hasColumn('faqs', 'sort_order')) {
+            Schema::table('faqs', function (Blueprint $table) {
+                $table->integer('sort_order')->default(0);
+            });
+        }
+
+        foreach (DB::table('faqs')->whereNull('slug')->get(['id', 'question']) as $faq) {
+            $baseSlug = Str::slug($faq->question) ?: 'faq';
+            $slug = $baseSlug;
+            if (DB::table('faqs')->where('slug', $slug)->exists()) {
+                $slug .= '-' . $faq->id;
+            }
+
+            DB::table('faqs')
+                ->where('id', $faq->id)
+                ->update(['slug' => $slug]);
+        }
     }
 
     /**
@@ -41,6 +49,9 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::dropIfExists('faqs');
+        Schema::table('faqs', function (Blueprint $table) {
+            $table->dropUnique('faqs_slug_unique');
+            $table->dropColumn(['slug', 'is_popular', 'sort_order']);
+        });
     }
 };

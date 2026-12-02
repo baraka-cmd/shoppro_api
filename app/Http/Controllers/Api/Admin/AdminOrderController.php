@@ -8,11 +8,18 @@ use App\Models\Order\OrderItem;
 use App\Models\Order\OrderStatusHistory;
 use App\Models\Order\OrderTracking;
 use App\Models\Payment\Payment;
+use App\Services\CustomerOrderNotificationService;
+use App\Services\SellerOrderStatusService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class AdminOrderController extends Controller
 {
+    public function __construct(
+        private readonly SellerOrderStatusService $statusService,
+        private readonly CustomerOrderNotificationService $customerNotificationService,
+    ) {}
+
     /**
      * Récupérer la liste paginée des commandes.
      *
@@ -103,6 +110,7 @@ class AdminOrderController extends Controller
             'user.profile',
             'items.product',
             'items.variant',
+            'items.returns',
             'payments',
             'statusHistory',
             'trackings',
@@ -231,6 +239,18 @@ class AdminOrderController extends Controller
                         'item_status' => $item->item_status,
                         'is_returned' => (bool) $item->is_returned,
                         'is_refunded' => (bool) $item->is_refunded,
+                        'return_requests' => $item->returns->map(fn ($return) => [
+                            'id' => $return->id,
+                            'order_item_id' => $return->order_item_id,
+                            'user_id' => $return->user_id,
+                            'seller_id' => $return->seller_id,
+                            'quantity' => (int) $return->quantity,
+                            'reason' => $return->reason,
+                            'status' => $return->status,
+                            'review_note' => $return->review_note,
+                            'requested_at' => $return->requested_at?->toIso8601String(),
+                            'reviewed_at' => $return->reviewed_at?->toIso8601String(),
+                        ])->values()->all(),
                     ];
                 })->values()->toArray(),
 
@@ -627,26 +647,66 @@ class AdminOrderController extends Controller
     public function ship(Request $request, $id)
     {
         try {
-            $order = Order::find($id);
+            DB::beginTransaction();
+            $order = Order::with('items')->lockForUpdate()->find($id);
 
             if (!$order) {
+                DB::rollBack();
                 return response()->json([
                     'success' => false,
                     'message' => 'Commande introuvable',
                 ], 404);
             }
 
+            $items = $order->items
+                ->whereNull('seller_id')
+                ->where('item_status', 'pending');
+            if ($items->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Aucun colis ShopPro à expédier.',
+                ], 409);
+            }
+
             $oldStatus = $order->status;
-            $order->status = 'shipped';
+            $shipment = $order->shipments()
+                ->where('fulfillment_type', 'shoppro')
+                ->lockForUpdate()
+                ->first();
+            if ($shipment === null) {
+                $shipment = $order->shipments()->create([
+                    'fulfillment_type' => 'shoppro',
+                    'shipping_method' => $order->shipping_method,
+                ]);
+            }
+
+            $shippedAt = now();
+            $shipment->update([
+                'status' => 'shipped',
+                'carrier' => $request->input('carrier'),
+                'tracking_number' => $request->input('tracking_number'),
+                'tracking_url' => $request->input('tracking_url'),
+                'shipped_at' => $shippedAt,
+            ]);
+            foreach ($items as $item) {
+                $item->update([
+                    'item_status' => 'shipped',
+                    'order_shipment_id' => $shipment->id,
+                ]);
+            }
+
+            // Legacy order-level fields remain available to older clients.
             $order->tracking_number = $request->input('tracking_number');
-            $order->shipped_at = now();
+            $order->shipped_at = $order->shipped_at ?? $shippedAt;
             $order->save();
+            $newStatus = $this->statusService->recalculate($order);
 
             OrderStatusHistory::create([
                 'order_id' => $order->id,
                 'user_id' => auth()->id(),
                 'old_status' => $oldStatus,
-                'new_status' => 'shipped',
+                'new_status' => $newStatus,
                 'note' => 'Commande expédiée - ' . ($request->input('tracking_number') ?? 'Sans numéro de suivi'),
             ]);
 
@@ -661,13 +721,29 @@ class AdminOrderController extends Controller
                 ]);
             }
 
+            DB::commit();
+
+            $this->customerNotificationService->notify(
+                $order,
+                'shipped',
+                null,
+                [
+                    'shipment_id' => $shipment?->id,
+                    'items_count' => $items->count(),
+                    'tracking_number' => $request->input('tracking_number'),
+                    'carrier' => $request->input('carrier'),
+                    'tracking_url' => $request->input('tracking_url'),
+                ],
+            );
+
             return response()->json([
                 'success' => true,
-                'message' => 'Commande expédiée avec succès',
-                'data' => $order,
+                'message' => 'Colis ShopPro expédié avec succès',
+                'data' => $order->fresh()->load('shipments'),
             ], 200);
 
         } catch (\Exception $e) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de l\'expédition de la commande',
@@ -684,38 +760,189 @@ class AdminOrderController extends Controller
     public function deliver($id)
     {
         try {
-            $order = Order::find($id);
+            DB::beginTransaction();
+            $order = Order::with('items')->lockForUpdate()->find($id);
 
             if (!$order) {
+                DB::rollBack();
                 return response()->json([
                     'success' => false,
                     'message' => 'Commande introuvable',
                 ], 404);
             }
 
+            $items = $order->items
+                ->whereNull('seller_id')
+                ->where('item_status', 'shipped');
+            if ($items->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Aucun colis ShopPro expédié à marquer comme livré.',
+                ], 409);
+            }
+
             $oldStatus = $order->status;
-            $order->status = 'delivered';
-            $order->delivered_at = now();
-            $order->save();
+            $shipment = $order->shipments()
+                ->where('fulfillment_type', 'shoppro')
+                ->where('status', 'shipped')
+                ->lockForUpdate()
+                ->first();
+            if ($shipment !== null) {
+                $shipment->update([
+                    'status' => 'delivered',
+                    'delivered_at' => now(),
+                ]);
+            }
+            foreach ($items as $item) {
+                $item->update(['item_status' => 'delivered']);
+            }
+            $newStatus = $this->statusService->recalculate($order);
 
             OrderStatusHistory::create([
                 'order_id' => $order->id,
                 'user_id' => auth()->id(),
                 'old_status' => $oldStatus,
-                'new_status' => 'delivered',
-                'note' => 'Commande livrée',
+                'new_status' => $newStatus,
+                'note' => 'Colis ShopPro livré',
             ]);
+
+            DB::commit();
+
+            $this->customerNotificationService->notify(
+                $order,
+                'delivered',
+                null,
+                [
+                    'shipment_id' => $shipment?->id,
+                    'items_count' => $items->count(),
+                ],
+            );
 
             return response()->json([
                 'success' => true,
-                'message' => 'Commande livrée avec succès',
-                'data' => $order,
+                'message' => 'Colis ShopPro marqué comme livré',
+                'data' => $order->fresh()->load('shipments'),
             ], 200);
 
         } catch (\Exception $e) {
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la livraison de la commande',
+                'error' => $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    /**
+     * Mark an individual shipment as delivered without changing other packages.
+     */
+    public function deliverShipment($orderId, $shipmentId)
+    {
+        try {
+            DB::beginTransaction();
+            $order = Order::lockForUpdate()->find($orderId);
+
+            if (!$order) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Commande introuvable',
+                ], 404);
+            }
+
+            $shipment = $order->shipments()
+                ->whereKey($shipmentId)
+                ->lockForUpdate()
+                ->first();
+
+            if (!$shipment) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Colis introuvable pour cette commande',
+                ], 404);
+            }
+
+            if ($shipment->status === 'delivered') {
+                DB::commit();
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Ce colis est déjà marqué comme livré',
+                    'data' => $shipment,
+                ], 200);
+            }
+
+            if (!in_array($shipment->status, [
+                'shipped',
+                'in_transit',
+                'out_for_delivery',
+            ], true)) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Seul un colis expédié peut être marqué comme livré',
+                ], 409);
+            }
+
+            $items = $shipment->items()->lockForUpdate()->get();
+            if ($items->isEmpty()) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ce colis ne contient aucun article de commande',
+                ], 409);
+            }
+
+            $oldStatus = $order->status;
+            $shipment->update([
+                'status' => 'delivered',
+                'delivered_at' => now(),
+            ]);
+
+            foreach ($items as $item) {
+                $item->update(
+                    $shipment->fulfillment_type === 'seller'
+                        ? [
+                            'seller_status' => 'delivered',
+                            'item_status' => 'delivered',
+                        ]
+                        : ['item_status' => 'delivered']
+                );
+            }
+
+            $newStatus = $this->statusService->recalculate($order);
+            OrderStatusHistory::create([
+                'order_id' => $order->id,
+                'user_id' => auth()->id(),
+                'old_status' => $oldStatus,
+                'new_status' => $newStatus,
+                'note' => "Colis #{$shipment->id} marqué comme livré",
+            ]);
+
+            DB::commit();
+
+            $this->customerNotificationService->notify(
+                $order,
+                'delivered',
+                $shipment->seller_id === null ? null : (int) $shipment->seller_id,
+                [
+                    'shipment_id' => $shipment->id,
+                    'items_count' => $items->count(),
+                ],
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Colis marqué comme livré',
+                'data' => $shipment->fresh(),
+            ], 200);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json([
+                'success' => false,
+                'message' => 'Erreur lors de la mise à jour du colis',
                 'error' => $e->getMessage(),
             ], 500);
         }

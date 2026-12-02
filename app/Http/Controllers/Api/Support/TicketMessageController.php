@@ -66,7 +66,7 @@ class TicketMessageController extends Controller
             }
 
             $message = TicketMessage::create([
-                'support_ticket_id' => $ticket->id,
+                'ticket_id' => $ticket->id,
                 'user_id' => Auth::id(),
                 'message' => $request->message,
                 'attachment' => $request->attachment,

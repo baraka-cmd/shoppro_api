@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
+use App\Models\Order\OrderShipment;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -13,14 +14,14 @@ use Illuminate\Support\Facades\Log;
  * Rôle central et critique du module vendeur.
  *
  * Responsabilités :
- *   - Recalculer `orders.status` (statut global) en fonction des `seller_status`
- *     de TOUS les items de la commande (tous vendeurs confondus)
+ *   - Recalculer `orders.status` depuis les statuts vendeur et plateforme
+ *     de tous les articles de la commande
  *   - Garantir la cohérence entre ce que voit le client (statut global)
  *     et la réalité des items (statuts par vendeur)
  *
  * Principe métier (aligné sur Amazon / Jumia) :
  *   - Le vendeur ne touche JAMAIS à `orders.status`
- *   - Le vendeur ne modifie QUE `order_items.seller_status` de ses items
+ *   - Le vendeur ne modifie QUE `order_items.seller_status` de ses articles
  *   - Ce service déduit `orders.status` à partir de l'ensemble des items
  *
  * Règles de recalcul (par ordre de priorité) :
@@ -73,17 +74,25 @@ class SellerOrderStatusService
                 return $lockedOrder->status;
             }
 
+            $this->syncShipmentStatuses($lockedOrder, $items);
+
             // Calculer le nouveau statut
             $newStatus = $this->computeStatus($items);
 
             // Mettre à jour uniquement si le statut a changé
             if ($newStatus !== $lockedOrder->status) {
                 $oldStatus = $lockedOrder->status;
-
-                $lockedOrder->update([
+                $updates = [
                     'status' => $newStatus,
                     'updated_at' => now(),
-                ]);
+                ];
+                if ($newStatus === Order::STATUS_CANCELLED && $lockedOrder->cancelled_at === null) {
+                    $updates['cancelled_at'] = now();
+                    $updates['cancellation_reason'] = $lockedOrder->cancellation_reason
+                        ?? 'Tous les articles ont été annulés ou refusés.';
+                }
+
+                $lockedOrder->update($updates);
 
                 Log::info('Order status recalculated by SellerOrderStatusService', [
                     'order_id'   => $lockedOrder->id,
@@ -91,6 +100,13 @@ class SellerOrderStatusService
                     'new_status' => $newStatus,
                     'items_count'=> $items->count(),
                 ]);
+            }
+
+            if ($newStatus === Order::STATUS_SHIPPED && $lockedOrder->shipped_at === null) {
+                $lockedOrder->update(['shipped_at' => now()]);
+            }
+            if ($newStatus === Order::STATUS_DELIVERED && $lockedOrder->delivered_at === null) {
+                $lockedOrder->update(['delivered_at' => now()]);
             }
 
             return $newStatus;
@@ -120,7 +136,7 @@ class SellerOrderStatusService
         ];
 
         foreach ($items as $item) {
-            $status = $item->seller_status ?? 'null';
+            $status = $this->effectiveItemStatus($item);
             if (array_key_exists($status, $counts)) {
                 $counts[$status]++;
             }
@@ -134,6 +150,10 @@ class SellerOrderStatusService
             return 'cancelled';
         }
 
+        if ($counts['delivered'] + $cancelledTotal === $total && $counts['delivered'] > 0) {
+            return 'delivered';
+        }
+
         // ============================================
         // RÈGLE 2 : Tout livré → delivered
         // ============================================
@@ -145,7 +165,7 @@ class SellerOrderStatusService
         // RÈGLE 3 : Tout expédié ou livré → shipped
         // ============================================
         $shippedAndDelivered = $counts['shipped'] + $counts['delivered'];
-        if ($shippedAndDelivered === $total) {
+        if ($shippedAndDelivered + $cancelledTotal === $total && $shippedAndDelivered > 0) {
             return 'shipped';
         }
 
@@ -205,12 +225,104 @@ class SellerOrderStatusService
             return $order->status;
         }
 
+        $this->syncShipmentStatuses($order, $items);
         $newStatus = $this->computeStatus($items);
 
         if ($newStatus !== $order->status) {
-            $order->update(['status' => $newStatus]);
+            $updates = ['status' => $newStatus];
+            if ($newStatus === Order::STATUS_CANCELLED && $order->cancelled_at === null) {
+                $updates['cancelled_at'] = now();
+                $updates['cancellation_reason'] = $order->cancellation_reason
+                    ?? 'Tous les articles ont été annulés ou refusés.';
+            }
+            $order->update($updates);
+        }
+
+        if ($newStatus === Order::STATUS_SHIPPED && $order->shipped_at === null) {
+            $order->update(['shipped_at' => now()]);
+        }
+        if ($newStatus === Order::STATUS_DELIVERED && $order->delivered_at === null) {
+            $order->update(['delivered_at' => now()]);
         }
 
         return $newStatus;
+    }
+
+    private function effectiveItemStatus(OrderItem $item): string
+    {
+        if ($item->seller_id !== null) {
+            return $item->seller_status ?? 'null';
+        }
+
+        return match ($item->item_status) {
+            'pending' => 'to_accept',
+            'shipped' => 'shipped',
+            'delivered', 'returned' => 'delivered',
+            'cancelled' => 'cancelled',
+            default => 'null',
+        };
+    }
+
+    private function syncShipmentStatuses(Order $order, $items): void
+    {
+        $shipments = OrderShipment::query()
+            ->where('order_id', $order->id)
+            ->get();
+
+        foreach ($shipments as $shipment) {
+            $shipmentItems = $items->where('order_shipment_id', $shipment->id);
+            if ($shipmentItems->isEmpty()) {
+                continue;
+            }
+
+            $statuses = $shipmentItems
+                ->map(fn (OrderItem $item) => $this->effectiveItemStatus($item))
+                ->values();
+
+            $nextStatus = $statuses->every(
+                fn (string $status) => in_array($status, ['cancelled', 'rejected'], true)
+            ) ? 'cancelled' : null;
+
+            if ($nextStatus === null && $statuses->every(fn (string $status) => $status === 'delivered')) {
+                $nextStatus = 'delivered';
+            }
+            if ($nextStatus === null && $statuses->contains('delivered')) {
+                $nextStatus = 'partially_delivered';
+            }
+            if ($nextStatus === null
+                && $shipment->status === 'out_for_delivery'
+                && $statuses->contains('shipped')) {
+                $nextStatus = 'out_for_delivery';
+            }
+            if ($nextStatus === null && $statuses->contains('shipped')) {
+                $nextStatus = 'shipped';
+            }
+            if ($nextStatus === null && $statuses->contains('ready_to_ship')) {
+                $nextStatus = 'ready_to_ship';
+            }
+            if ($nextStatus === null && $statuses->contains('preparing')) {
+                $nextStatus = 'preparing';
+            }
+            if ($nextStatus === null && $statuses->contains('accepted')) {
+                $nextStatus = 'accepted';
+            }
+            if ($nextStatus === null) {
+                $nextStatus = 'pending';
+            }
+
+            $updates = ['status' => $nextStatus];
+            if ($nextStatus === 'shipped' && $shipment->shipped_at === null) {
+                $updates['shipped_at'] = now();
+            }
+            if ($nextStatus === 'delivered' && $shipment->delivered_at === null) {
+                $updates['delivered_at'] = now();
+            }
+
+            if ($shipment->status !== $nextStatus
+                || array_key_exists('shipped_at', $updates)
+                || array_key_exists('delivered_at', $updates)) {
+                $shipment->update($updates);
+            }
+        }
     }
 }

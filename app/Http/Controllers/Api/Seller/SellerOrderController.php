@@ -8,13 +8,12 @@ use App\Http\Requests\Api\Seller\CancelSellerOrderRequest;
 use App\Http\Resources\Api\Seller\SellerOrderResource;
 use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
-use App\Notifications\OrderStatusChangedNotification;
+use App\Services\CustomerOrderNotificationService;
 use App\Services\SellerOrderStatusService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Notification;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -36,6 +35,7 @@ class SellerOrderController extends Controller
 {
     public function __construct(
         private readonly SellerOrderStatusService $statusService,
+        private readonly CustomerOrderNotificationService $customerNotificationService,
     ) {}
 
     // ============================================
@@ -57,7 +57,9 @@ class SellerOrderController extends Controller
                 ->with([
                     'user:id,name,email',
                     'shippingAddress',
-                    'items' => fn ($q) => $q->where('seller_id', $sellerId),
+                    'items' => fn ($q) => $q
+                        ->where('seller_id', $sellerId)
+                        ->with('returns'),
                 ]);
 
             // ============================================
@@ -163,7 +165,9 @@ class SellerOrderController extends Controller
                 'user:id,name,email',
                 'shippingAddress',
                 'billingAddress',
-                'items' => fn ($q) => $q->where('seller_id', $sellerId),
+                'items' => fn ($q) => $q
+                    ->where('seller_id', $sellerId)
+                    ->with('returns'),
             ]);
 
             return response()->json([
@@ -211,9 +215,9 @@ class SellerOrderController extends Controller
             }
 
             $this->statusService->recalculate($order);
-            $this->notifyCustomer($order, 'accepted', $sellerId);
-
             DB::commit();
+
+            $this->notifyCustomer($order, 'accepted', $sellerId);
 
             Log::info('SellerOrder accepted', [
                 'order_id'  => $order->id,
@@ -269,9 +273,9 @@ class SellerOrderController extends Controller
             }
 
             $this->statusService->recalculate($order);
-            $this->notifyCustomer($order, 'preparing', $sellerId);
-
             DB::commit();
+
+            $this->notifyCustomer($order, 'preparing', $sellerId);
 
             $order->refresh()->load([
                 'user:id,name,email',
@@ -306,12 +310,16 @@ class SellerOrderController extends Controller
         try {
             $sellerId = $this->resolveSellerId($request);
 
+            DB::beginTransaction();
+
             $itemsToShip = $order->items()
                 ->where('seller_id', $sellerId)
                 ->whereIn('seller_status', ['preparing', 'ready_to_ship'])
+                ->lockForUpdate()
                 ->get();
 
             if ($itemsToShip->isEmpty()) {
+                DB::rollBack();
                 return $this->error('Aucun article à expédier.', Response::HTTP_CONFLICT);
             }
 
@@ -320,23 +328,58 @@ class SellerOrderController extends Controller
                 ? \Carbon\Carbon::parse($validated['shipped_at'])
                 : now();
 
-            DB::beginTransaction();
+            $shipmentIds = $itemsToShip->pluck('order_shipment_id')->filter()->unique()->values();
+            if ($shipmentIds->count() > 1) {
+                DB::rollBack();
+                return $this->error(
+                    'Les articles sélectionnés appartiennent à plusieurs colis. Expédiez chaque colis séparément.',
+                    Response::HTTP_CONFLICT,
+                );
+            }
+
+            $shipment = $shipmentIds->isNotEmpty()
+                ? $order->shipments()
+                    ->where('fulfillment_type', 'seller')
+                    ->where('seller_id', $sellerId)
+                    ->whereKey($shipmentIds->first())
+                    ->lockForUpdate()
+                    ->first()
+                : null;
+
+            if ($shipment === null) {
+                $shipment = $order->shipments()->create([
+                    'fulfillment_type' => 'seller',
+                    'seller_id' => $sellerId,
+                    'shipping_method' => $order->shipping_method,
+                    'status' => 'pending',
+                ]);
+                $itemsToShip->each(
+                    fn (OrderItem $item) => $item->update(['order_shipment_id' => $shipment->id])
+                );
+            }
 
             foreach ($itemsToShip as $item) {
                 $item->update([
                     'seller_status'     => 'shipped',
                     'seller_shipped_at' => $shippedAt,
+                    'order_shipment_id' => $shipment->id,
                 ]);
             }
 
-            // Mettre à jour le tracking global de la commande
-            $order->update([
+            $shipment->update([
+                'status' => 'shipped',
+                'carrier' => $validated['carrier'],
                 'tracking_number' => $validated['tracking_number'],
-                'shipping_method' => $validated['carrier'],
-                'shipped_at'      => $shippedAt,
+                'tracking_url' => $validated['tracking_url'] ?? null,
+                'shipped_at' => $shippedAt,
             ]);
+            if ($order->shipped_at === null) {
+                $order->update(['shipped_at' => $shippedAt]);
+            }
 
             $this->statusService->recalculate($order);
+
+            DB::commit();
 
             $this->notifyCustomer(
                 $order,
@@ -349,8 +392,6 @@ class SellerOrderController extends Controller
                 ]
             );
 
-            DB::commit();
-
             Log::info('SellerOrder shipped', [
                 'order_id'        => $order->id,
                 'seller_id'       => $sellerId,
@@ -361,6 +402,7 @@ class SellerOrderController extends Controller
                 'user:id,name,email',
                 'shippingAddress',
                 'items' => fn ($q) => $q->where('seller_id', $sellerId),
+                'shipments' => fn ($q) => $q->where('seller_id', $sellerId),
             ]);
 
             return response()->json([
@@ -410,14 +452,13 @@ class SellerOrderController extends Controller
 
                 // Réintégrer le stock si demandé
                 if ($restock) {
-                    $product = $item->product;
-                    if ($product) {
-                        $product->increment('stock', $item->quantity);
-                    }
+                    $item->restockPurchasedQuantity();
                 }
             }
 
             $this->statusService->recalculate($order);
+
+            DB::commit();
 
             $this->notifyCustomer(
                 $order,
@@ -428,8 +469,6 @@ class SellerOrderController extends Controller
                     'items_count'  => $itemsToCancel->count(),
                 ]
             );
-
-            DB::commit();
 
             Log::info('SellerOrder cancelled', [
                 'order_id'  => $order->id,
@@ -484,20 +523,11 @@ class SellerOrderController extends Controller
         array $extra = []
     ): void {
         try {
-            $customer = $order->user;
-
-            if (!$customer) {
-                return;
-            }
-
-            Notification::send(
-                $customer,
-                new OrderStatusChangedNotification(
-                    order: $order,
-                    event: $event,
-                    sellerId: $sellerId,
-                    extra: $extra,
-                )
+            $this->customerNotificationService->notify(
+                $order,
+                $event,
+                $sellerId,
+                $extra,
             );
         } catch (Throwable $e) {
             Log::warning('Notification client échouée', [

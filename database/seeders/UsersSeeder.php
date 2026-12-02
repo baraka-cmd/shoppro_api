@@ -33,7 +33,7 @@ class UsersSeeder extends Seeder
             ],
             [
                 'name' => 'Jean Kamga',
-                'email' => 'jean@example.comjean@example.com',
+                'email' => 'jean@example.com',
                 'password' => Hash::make('password123'),
                 'role' => $clientRole,
             ],

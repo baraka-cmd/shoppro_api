@@ -58,7 +58,7 @@ class FaqsSeeder extends Seeder
             [
                 'faq_category_id' => $paiementsCategory?->id,
                 'question' => 'Quels moyens de paiement acceptez-vous ?',
-                'answer' => "ShopPro accepte les moyens de paiement suivants :\n\n1. 💵 Paiement à la livraison (espèces)\n2. 📱 Airtel Money\n3. 📱 Orange Money\n4. 💳 Carte bancaire (bientôt disponible)\n\nPour le Mobile Money :\n• Airtel Money : composez *101#\n• Orange Money : composez *144#\n\nVous recevrez les instructions de paiement après confirmation de votre commande.",
+                'answer' => "Pour le moment, le seul moyen de paiement disponible est le paiement en espèces à la livraison. Les paiements Mobile Money et par carte bancaire ne sont pas encore intégrés dans l'application.",
                 'slug' => 'quels-moyens-de-paiement',
                 'is_active' => true,
                 'is_popular' => true,
@@ -67,7 +67,7 @@ class FaqsSeeder extends Seeder
             [
                 'faq_category_id' => $paiementsCategory?->id,
                 'question' => 'Le paiement est-il sécurisé ?',
-                'answer' => "Oui, le paiement est 100% sécurisé.\n\nSécurité ShopPro :\n• Nous ne stockons jamais vos PIN Mobile Money\n• Les transactions sont traitées par les opérateurs officiels (Airtel, Orange)\n• Vos données bancaires ne sont jamais enregistrées dans l'application\n• Toutes les transactions sont vérifiées avant confirmation\n\nPour toute question, notre support est disponible 7j/7.",
+                'answer' => "Aucun paiement électronique n'est traité dans l'application pour le moment. Le montant reste dû à la réception de la commande et le paiement est confirmé après encaissement.",
                 'slug' => 'le-paiement-est-il-securise',
                 'is_active' => true,
                 'is_popular' => true,
@@ -76,7 +76,7 @@ class FaqsSeeder extends Seeder
             [
                 'faq_category_id' => $paiementsCategory?->id,
                 'question' => 'Comment obtenir un remboursement ?',
-                'answer' => "Pour obtenir un remboursement :\n\n1. Contactez notre support via « Nous contacter »\n2. Indiquez votre numéro de commande\n3. Précisez le motif du remboursement\n4. Notre équipe analysera votre demande sous 48h\n\nDélais de remboursement :\n• Mobile Money : 2-5 jours ouvrés\n• Espèces : 3-7 jours ouvrés\n\nLe remboursement est effectué sur le même moyen de paiement utilisé lors de l'achat.",
+                'answer' => "Une demande de retour ne déclenche pas automatiquement un remboursement. Ouvrez la commande livrée, choisissez l'article concerné et soumettez le motif. L'équipe vérifiera la demande et vous communiquera les modalités après décision. Aucun remboursement n'est confirmé par l'application avant son traitement réel.",
                 'slug' => 'comment-obtenir-un-remboursement',
                 'is_active' => true,
                 'is_popular' => true,
@@ -120,7 +120,7 @@ class FaqsSeeder extends Seeder
             [
                 'faq_category_id' => $retoursCategory?->id,
                 'question' => 'Comment retourner un produit ?',
-                'answer' => "Pour retourner un produit :\n\n1. Vous disposez de 7 jours après réception\n2. Le produit doit être dans son emballage d'origine\n3. Contactez notre support avec votre numéro de commande\n4. Précisez le motif du retour\n5. Notre équipe vous indiquera la procédure\n\nProduits non retournables :\n• Produits d'hygiène ouverts\n• Produits endommagés par l'utilisateur\n• Produits personnalisés",
+                'answer' => "Vous pouvez soumettre une demande depuis le détail d'un article livré, dans les 7 jours suivant la livraison. Indiquez la quantité et le motif. La demande doit être examinée avant tout retour physique ; elle ne vaut pas confirmation de remboursement.",
                 'slug' => 'comment-retourner-un-produit',
                 'is_active' => true,
                 'is_popular' => true,

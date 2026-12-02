@@ -2,12 +2,15 @@
 
 namespace App\Models\Catalog;
 
+use App\Models\Seller\SellerProfile;
+use App\Models\Concerns\ScopesBySeller;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Product extends Model
 {
-    use SoftDeletes;
+    use ScopesBySeller, SoftDeletes;
 
     /**
      * Table associée au modèle
@@ -127,6 +130,42 @@ class Product extends Model
     public function brand()
     {
         return $this->belongsTo(Brand::class);
+    }
+
+    public function sellerProfile()
+    {
+        return $this->belongsTo(SellerProfile::class, 'seller_id', 'user_id');
+    }
+
+    public function scopeVisibleInMarketplace(Builder $query): Builder
+    {
+        $today = now()->toDateString();
+
+        return $query
+            ->where('is_active', true)
+            ->where(function (Builder $query) use ($today) {
+                $query->whereNull('available_from')
+                    ->orWhereDate('available_from', '<=', $today);
+            })
+            ->where(function (Builder $query) use ($today) {
+                $query->whereNull('available_until')
+                    ->orWhereDate('available_until', '>=', $today);
+            })
+            ->where(function (Builder $query) {
+                $query->whereNull('seller_id')
+                    ->orWhereHas('sellerProfile', function (Builder $sellerQuery) {
+                        $sellerQuery
+                            ->active()
+                            ->verified()
+                            ->whereHas('user', function (Builder $userQuery) {
+                                $userQuery
+                                    ->where('is_active', true)
+                                    ->whereHas('roles', function (Builder $roleQuery) {
+                                        $roleQuery->where('name', 'seller');
+                                    });
+                            });
+                    });
+            });
     }
 
     /**

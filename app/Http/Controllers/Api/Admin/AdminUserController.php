@@ -385,6 +385,14 @@ class AdminUserController extends Controller
                 $avatarPath = $request->file('avatar')->store('avatars', 'public');
             }
             $user->save();
+            if ($user->wasChanged('is_active') && !$user->is_active) {
+                $user->tokens()->delete();
+                \App\Models\RefreshToken::where('user_id', $user->id)
+                    ->active()
+                    ->get()
+                    ->each
+                    ->revoke();
+            }
 
             // 3. Mettre à jour le profil
             $profile = $user->profile;
@@ -631,6 +639,12 @@ class AdminUserController extends Controller
 
             $user->is_active = false;
             $user->save();
+            $user->tokens()->delete();
+            \App\Models\RefreshToken::where('user_id', $user->id)
+                ->active()
+                ->get()
+                ->each
+                ->revoke();
 
             return response()->json([
                 'success' => true,

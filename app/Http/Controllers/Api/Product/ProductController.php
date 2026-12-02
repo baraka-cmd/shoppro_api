@@ -16,6 +16,7 @@ use App\Http\Resources\Api\Product\ProductResource;
 use App\Http\Resources\Api\Product\ProductCollection;
 use App\Http\Resources\Api\Product\CategoryResource;
 use App\Http\Resources\Api\Product\BrandResource;
+use App\Http\Resources\Api\Seller\PublicSellerResource;
 
 class ProductController extends Controller
 {
@@ -28,8 +29,8 @@ class ProductController extends Controller
     public function index(Request $request)
     {
         try {
-            $query = Product::with(['category', 'brand', 'images'])
-                            ->where('is_active', true);
+            $query = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                            ->visibleInMarketplace();
 
             // Pagination
             $perPage = $request->per_page ?? 15;
@@ -72,6 +73,7 @@ class ProductController extends Controller
             'category',
             'brand',
             'images',
+            'sellerProfile',
             'variants',
             'attributes',
             'specifications',
@@ -81,14 +83,20 @@ class ProductController extends Controller
                       ->with('user')
                       ->latest();  // ✅ PAS DE take(10)
             },
-        ])->findOrFail($id);
+        ])->visibleInMarketplace()->findOrFail($id);
 
         $product->increment('views_count');
+
+        $data = $product->toArray();
+        unset($data['seller_profile']);
+        $data['seller'] = $product->sellerProfile
+            ? PublicSellerResource::make($product->sellerProfile)->resolve(request())
+            : null;
 
         return response()->json([
             'success' => true,
             'message' => 'Produit récupéré avec succès',
-            'data' => $product,
+            'data' => $data,
         ], 200);
 
     } catch (\Exception $e) {
@@ -106,8 +114,8 @@ class ProductController extends Controller
     public function featured(Request $request)
     {
         try {
-            $products = Product::with(['category', 'brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->where('is_featured', true)
                               ->take($request->limit ?? 10)
                               ->get();
@@ -133,8 +141,8 @@ class ProductController extends Controller
     public function popular(Request $request)
     {
         try {
-            $products = Product::with(['category', 'brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->orderBy('sales_count', 'desc')
                               ->orderBy('views_count', 'desc')
                               ->take($request->limit ?? 10)
@@ -161,8 +169,8 @@ class ProductController extends Controller
     public function recent(Request $request)
     {
         try {
-            $products = Product::with(['category', 'brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->latest()
                               ->take($request->limit ?? 10)
                               ->get();
@@ -188,8 +196,8 @@ class ProductController extends Controller
     public function onSale(Request $request)
     {
         try {
-            $products = Product::with(['category', 'brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->where('is_on_sale', true)
                               ->whereNotNull('discount_price')
                               ->take($request->limit ?? 10)
@@ -230,8 +238,8 @@ class ProductController extends Controller
 
             $query = $request->q;
 
-            $products = Product::with(['category', 'brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->where(function ($q) use ($query) {
                                   $q->where('name', 'LIKE', "%{$query}%")
                                     ->orWhere('short_description', 'LIKE', "%{$query}%")
@@ -267,8 +275,8 @@ class ProductController extends Controller
     public function filter(Request $request)
     {
         try {
-            $query = Product::with(['category', 'brand', 'images'])
-                            ->where('is_active', true);
+            $query = Product::with(['category', 'brand', 'images', 'sellerProfile'])
+                            ->visibleInMarketplace();
 
             // Filtre par catégorie
             if ($request->has('category_id')) {
@@ -367,8 +375,8 @@ class ProductController extends Controller
     public function byCategory(int $categoryId, Request $request)
     {
         try {
-            $products = Product::with(['brand', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['brand', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->where('category_id', $categoryId)
                               ->paginate($request->per_page ?? 15);
 
@@ -398,8 +406,8 @@ class ProductController extends Controller
     public function byBrand(int $brandId, Request $request)
     {
         try {
-            $products = Product::with(['category', 'images'])
-                              ->where('is_active', true)
+            $products = Product::with(['category', 'images', 'sellerProfile'])
+                              ->visibleInMarketplace()
                               ->where('brand_id', $brandId)
                               ->paginate($request->per_page ?? 15);
 
@@ -429,10 +437,10 @@ class ProductController extends Controller
     public function similar(int $id)
     {
         try {
-            $product = Product::findOrFail($id);
+            $product = Product::visibleInMarketplace()->findOrFail($id);
 
-            $similarProducts = Product::with(['category', 'images'])
-                                      ->where('is_active', true)
+            $similarProducts = Product::with(['category', 'images', 'sellerProfile'])
+                                      ->visibleInMarketplace()
                                       ->where('id', '!=', $id)
                                       ->where(function ($query) use ($product) {
                                           $query->where('category_id', $product->category_id)
@@ -444,7 +452,7 @@ class ProductController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Produits similaires récupérés',
-                'data' => $similarProducts,
+                'data' => ProductResource::collection($similarProducts),
             ], 200);
 
         } catch (\Exception $e) {

@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
@@ -35,7 +36,8 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * ⚠️ Règles de sécurité :
  *   - Si la ressource n'existe pas → 404
- *   - Si l'utilisateur n'a pas le droit → 403
+ *   - Si l'utilisateur n'a pas le droit de la lire → 404
+ *   - Si l'utilisateur n'a pas le droit de la modifier → 403
  *   - Si la ressource n'a PAS de champ d'appartenance → erreur 500 (dev)
  *
  * Cas particuliers :
@@ -47,7 +49,7 @@ use Symfony\Component\HttpFoundation\Response;
  *   - Il ne remplace PAS les Policies (défense en profondeur)
  *   - Les vérifications fines (statut, KYC, etc.) sont dans les Policies
  */
-class EnsureOwnership
+class EnsureSellerOwnership
 {
     /**
      * Configuration des champs d'appartenance par ressource.
@@ -141,6 +143,10 @@ class EnsureOwnership
         // 6. RÉSULTAT
         // ============================================
         if (!$isOwner) {
+            if ($request->isMethod('GET') || $request->isMethod('HEAD')) {
+                return $this->notFound();
+            }
+
             return $this->forbidden(
                 'Vous n\'êtes pas autorisé à accéder à cette ressource.'
             );
@@ -171,9 +177,8 @@ class EnsureOwnership
             if (method_exists($model, $relation)) {
                 $related = $model->{$relation}();
 
-                // Pour une HasMany : exists()
-                if (method_exists($related, 'exists')) {
-                    return $related->where($field, $user->id)->exists();
+                if ($related instanceof Relation) {
+                    return $related->getQuery()->where($field, $user->id)->exists();
                 }
             }
         }
