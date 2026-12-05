@@ -153,6 +153,8 @@ class SellerDashboardResource extends JsonResource
             'orders_to_ship'    => 'local_shipping',
             'reviews_pending'   => 'rate_review',
             'kyc_pending'       => 'verified_user',
+            'kyc_not_submitted' => 'verified_user',
+            'kyc_correction'    => 'verified_user',
             default             => 'info',
         };
     }

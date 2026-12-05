@@ -4,6 +4,9 @@ namespace App\Models\Catalog;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 
 class Stock extends Model
 {
@@ -23,6 +26,7 @@ class Stock extends Model
      */
     protected $fillable = [
         'product_id',
+        'seller_id',
         'warehouse_id',
         'product_variant_id',
         'quantity',
@@ -183,6 +187,258 @@ class Stock extends Model
         return $query->where('available_quantity', '<=', 0);
     }
 
+    public static function syncCatalogQuantities(int $productId, ?int $variantId = null): void
+    {
+        $product = Product::query()->lockForUpdate()->find($productId);
+        if (!$product) {
+            return;
+        }
+
+        $available = static::query()
+            ->where('product_id', $productId)
+            ->where('is_active', true)
+            ->sum('available_quantity');
+        $product->update(['stock' => max(0, (int) $available)]);
+
+        if ($variantId !== null) {
+            $variant = ProductVariant::query()
+                ->where('product_id', $productId)
+                ->lockForUpdate()
+                ->find($variantId);
+            if ($variant) {
+                $variantAvailable = static::query()
+                    ->where('product_id', $productId)
+                    ->where('product_variant_id', $variantId)
+                    ->where('is_active', true)
+                    ->sum('available_quantity');
+                $variant->update(['stock' => max(0, (int) $variantAvailable)]);
+            }
+        }
+    }
+
+    public static function consumeAvailableForSale(
+        int $productId,
+        ?int $variantId,
+        int $quantity,
+        ?int $userId,
+        string $reference
+    ): bool {
+        $stocks = static::query()
+            ->where('product_id', $productId)
+            ->where('is_active', true)
+            ->when(
+                $variantId !== null,
+                fn ($query) => $query->where('product_variant_id', $variantId),
+                fn ($query) => $query->whereNull('product_variant_id')
+            )
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        if ($stocks->isEmpty()) {
+            $hasTrackedInventory = static::query()
+                ->where('product_id', $productId)
+                ->where('is_active', true)
+                ->exists();
+            if ($hasTrackedInventory) {
+                throw ValidationException::withMessages([
+                    'items' => ['Aucun stock détaillé n’est configuré pour cet article dans les entrepôts actifs.'],
+                ]);
+            }
+
+            return false;
+        }
+
+        if ((int) $stocks->sum('available_quantity') < $quantity) {
+            throw ValidationException::withMessages([
+                'items' => ['Le stock disponible dans les entrepôts est insuffisant.'],
+            ]);
+        }
+
+        $remaining = $quantity;
+        foreach ($stocks as $stock) {
+            $deduction = min($remaining, (int) $stock->available_quantity);
+            if ($deduction === 0) {
+                continue;
+            }
+
+            $before = (int) $stock->quantity;
+            $after = $before - $deduction;
+            $stock->update([
+                'quantity' => $after,
+                'available_quantity' => (int) $stock->available_quantity - $deduction,
+                'total_value' => $stock->unit_cost === null ? null : $stock->unit_cost * $after,
+            ]);
+            StockMovement::create([
+                'product_id' => $productId,
+                'product_variant_id' => $variantId,
+                'warehouse_id' => $stock->warehouse_id,
+                'user_id' => $userId,
+                'type' => 'sale',
+                'quantity' => -$deduction,
+                'quantity_before' => $before,
+                'quantity_after' => $after,
+                'unit_price' => $stock->unit_cost,
+                'total_price' => $stock->unit_cost === null ? null : $stock->unit_cost * $deduction,
+                'reference' => $reference,
+                'note' => 'Vente issue d’une commande client.',
+            ]);
+
+            $remaining -= $deduction;
+            if ($remaining === 0) {
+                break;
+            }
+        }
+
+        static::syncCatalogQuantities($productId, $variantId);
+
+        return true;
+    }
+
+    public static function orderLineReference(int $orderId, int $productId, ?int $variantId): string
+    {
+        return sprintf('o%d:p%d:v%d', $orderId, $productId, $variantId ?? 0);
+    }
+
+    public static function restockCancelledSale(
+        int $productId,
+        ?int $variantId,
+        int $quantity,
+        ?int $userId,
+        string $reference
+    ): bool {
+        Product::query()->lockForUpdate()->find($productId);
+        $stocks = static::query()
+            ->where('product_id', $productId)
+            ->where('is_active', true)
+            ->when(
+                $variantId !== null,
+                fn ($query) => $query->where('product_variant_id', $variantId),
+                fn ($query) => $query->whereNull('product_variant_id')
+            )
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('warehouse_id');
+
+        if ($stocks->isEmpty()) {
+            return false;
+        }
+
+        $alreadyReturned = (int) StockMovement::query()
+            ->where('product_id', $productId)
+            ->where('reference', $reference)
+            ->where('type', 'return')
+            ->when(
+                $variantId !== null,
+                fn ($query) => $query->where('product_variant_id', $variantId),
+                fn ($query) => $query->whereNull('product_variant_id')
+            )
+            ->sum('quantity');
+        if ($alreadyReturned >= $quantity) {
+            return true;
+        }
+
+        $remaining = $quantity - max(0, $alreadyReturned);
+        $sales = StockMovement::query()
+            ->where('product_id', $productId)
+            ->where('reference', $reference)
+            ->where('type', 'sale')
+            ->when(
+                $variantId !== null,
+                fn ($query) => $query->where('product_variant_id', $variantId),
+                fn ($query) => $query->whereNull('product_variant_id')
+            )
+            ->orderBy('id')
+            ->get();
+
+        foreach ($sales as $sale) {
+            $stock = $stocks->get($sale->warehouse_id);
+            if (!$stock) {
+                continue;
+            }
+
+            $returnedQuery = StockMovement::query()
+                ->where('product_id', $productId)
+                ->where('warehouse_id', $sale->warehouse_id)
+                ->where('reference', $reference)
+                ->where('type', 'return')
+                ->when(
+                    $variantId !== null,
+                    fn ($query) => $query->where('product_variant_id', $variantId),
+                    fn ($query) => $query->whereNull('product_variant_id')
+                );
+            $returnedInWarehouse = (int) $returnedQuery->sum('quantity');
+            $remainingFromSale = abs((int) $sale->quantity) - $returnedInWarehouse;
+            $restockQuantity = min($remaining, max(0, $remainingFromSale));
+            if ($restockQuantity === 0) {
+                continue;
+            }
+
+            static::recordCancelledSaleReturn(
+                $stock,
+                $productId,
+                $variantId,
+                $restockQuantity,
+                $userId,
+                $reference,
+                'Réintégration après annulation dans l’entrepôt de sortie.',
+            );
+            $remaining -= $restockQuantity;
+            if ($remaining === 0) {
+                break;
+            }
+        }
+
+        if ($remaining > 0) {
+            static::recordCancelledSaleReturn(
+                $stocks->first(),
+                $productId,
+                $variantId,
+                $remaining,
+                $userId,
+                $reference,
+                'Réintégration après annulation dans un entrepôt actif.',
+            );
+        }
+
+        static::syncCatalogQuantities($productId, $variantId);
+
+        return true;
+    }
+
+    private static function recordCancelledSaleReturn(
+        Stock $stock,
+        int $productId,
+        ?int $variantId,
+        int $quantity,
+        ?int $userId,
+        string $reference,
+        string $note
+    ): void {
+        $before = (int) $stock->quantity;
+        $after = $before + $quantity;
+        $stock->update([
+            'quantity' => $after,
+            'available_quantity' => (int) $stock->available_quantity + $quantity,
+            'total_value' => $stock->unit_cost === null ? null : $stock->unit_cost * $after,
+        ]);
+        StockMovement::create([
+            'product_id' => $productId,
+            'product_variant_id' => $variantId,
+            'warehouse_id' => $stock->warehouse_id,
+            'user_id' => $userId,
+            'type' => 'return',
+            'quantity' => $quantity,
+            'quantity_before' => $before,
+            'quantity_after' => $after,
+            'unit_price' => $stock->unit_cost,
+            'total_price' => $stock->unit_cost === null ? null : $stock->unit_cost * $quantity,
+            'reference' => $reference,
+            'note' => $note,
+        ]);
+    }
+
     /**
      * Méthode : Réserver du stock
      * 
@@ -191,16 +447,24 @@ class Stock extends Model
      */
     public function reserve(int $quantity): bool
     {
-        if ($this->available_quantity < $quantity) {
+        if ($quantity <= 0) {
             return false;
         }
 
-        $this->update([
-            'reserved_quantity' => $this->reserved_quantity + $quantity,
-            'available_quantity' => $this->available_quantity - $quantity,
-        ]);
+        return DB::transaction(function () use ($quantity) {
+            $stock = static::query()->lockForUpdate()->find($this->getKey());
+            if (!$stock || $stock->available_quantity < $quantity) {
+                return false;
+            }
 
-        return true;
+            $stock->update([
+                'reserved_quantity' => $stock->reserved_quantity + $quantity,
+                'available_quantity' => $stock->available_quantity - $quantity,
+            ]);
+            $this->refresh();
+
+            return true;
+        });
     }
 
     /**
@@ -211,16 +475,24 @@ class Stock extends Model
      */
     public function release(int $quantity): bool
     {
-        if ($this->reserved_quantity < $quantity) {
+        if ($quantity <= 0) {
             return false;
         }
 
-        $this->update([
-            'reserved_quantity' => $this->reserved_quantity - $quantity,
-            'available_quantity' => $this->available_quantity + $quantity,
-        ]);
+        return DB::transaction(function () use ($quantity) {
+            $stock = static::query()->lockForUpdate()->find($this->getKey());
+            if (!$stock || $stock->reserved_quantity < $quantity) {
+                return false;
+            }
 
-        return true;
+            $stock->update([
+                'reserved_quantity' => $stock->reserved_quantity - $quantity,
+                'available_quantity' => $stock->available_quantity + $quantity,
+            ]);
+            $this->refresh();
+
+            return true;
+        });
     }
 
     /**
@@ -232,25 +504,38 @@ class Stock extends Model
      */
     public function adjust(int $newQuantity, string $reason = 'manual_adjustment'): void
     {
-        $oldQuantity = $this->quantity;
-        $difference = $newQuantity - $oldQuantity;
+        if ($newQuantity < 0) {
+            throw new InvalidArgumentException('La quantité ne peut pas être négative.');
+        }
 
-        $this->update([
-            'quantity' => $newQuantity,
-            'available_quantity' => $this->available_quantity + $difference,
-            'last_counted_at' => now(),
-        ]);
+        DB::transaction(function () use ($newQuantity, $reason) {
+            $stock = static::query()->lockForUpdate()->findOrFail($this->getKey());
+            if ($newQuantity < $stock->reserved_quantity) {
+                throw new InvalidArgumentException('La quantité ne peut pas être inférieure au stock réservé.');
+            }
 
-        // Créer un mouvement de stock
-        StockMovement::create([
-            'product_id' => $this->product_id,
-            'product_variant_id' => $this->product_variant_id,
-            'warehouse_id' => $this->warehouse_id,
-            'type' => 'adjustment',
-            'quantity' => $difference,
-            'quantity_before' => $oldQuantity,
-            'quantity_after' => $newQuantity,
-            'note' => $reason,
-        ]);
+            $oldQuantity = $stock->quantity;
+            $difference = $newQuantity - $oldQuantity;
+            $stock->update([
+                'quantity' => $newQuantity,
+                'available_quantity' => $newQuantity - $stock->reserved_quantity,
+                'total_value' => $stock->unit_cost === null ? null : $stock->unit_cost * $newQuantity,
+                'last_counted_at' => now(),
+            ]);
+
+            if ($difference !== 0) {
+                StockMovement::create([
+                    'product_id' => $stock->product_id,
+                    'product_variant_id' => $stock->product_variant_id,
+                    'warehouse_id' => $stock->warehouse_id,
+                    'type' => 'adjustment',
+                    'quantity' => $difference,
+                    'quantity_before' => $oldQuantity,
+                    'quantity_after' => $newQuantity,
+                    'note' => $reason,
+                ]);
+            }
+            $this->refresh();
+        });
     }
 }

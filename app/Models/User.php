@@ -11,6 +11,7 @@ use App\Models\User\UserProfile;
 use App\Models\User\UserAddress;
 use App\Models\User\Role;
 use App\Models\Seller\SellerProfile;
+use App\Models\Seller\SellerKycSubmission;
 use App\Models\Concerns\ScopesBySeller;
 
 class User extends Authenticatable
@@ -36,6 +37,13 @@ class User extends Authenticatable
         'is_active',
         'email_verified_at',
         'last_login_at',
+        'account_status',
+        'suspended_at',
+        'suspension_ends_at',
+        'suspension_reason',
+        'banned_at',
+        'ban_reason',
+        'banned_by',
     ];
 
     /**
@@ -58,6 +66,9 @@ class User extends Authenticatable
         'password' => 'hashed',
         'last_login_at' => 'datetime',
         'is_active' => 'boolean',
+        'suspended_at' => 'datetime',
+        'suspension_ends_at' => 'datetime',
+        'banned_at' => 'datetime',
     ];
 
     /**
@@ -126,6 +137,11 @@ class User extends Authenticatable
         return $this->hasOne(SellerProfile::class);
     }
 
+    public function kycSubmissions()
+    {
+        return $this->hasMany(SellerKycSubmission::class, 'seller_id');
+    }
+
     /**
      * Produits dont l'utilisateur est vendeur
      */
@@ -189,10 +205,16 @@ class User extends Authenticatable
     public function hasRole(string|array $roleName): bool
     {
         if (is_array($roleName)) {
-            return $this->roles()->whereIn('name', $roleName)->exists();
+            return $this->roles()
+                ->where('roles.is_active', true)
+                ->whereIn('roles.name', $roleName)
+                ->exists();
         }
 
-        return $this->roles()->where('name', $roleName)->exists();
+        return $this->roles()
+            ->where('roles.is_active', true)
+            ->where('roles.name', $roleName)
+            ->exists();
     }
 
     public function isAdmin(): bool
@@ -208,6 +230,57 @@ class User extends Authenticatable
     public function isClient(): bool
     {
         return $this->hasRole('client');
+    }
+
+    public function hasPermission(string $permissionName): bool
+    {
+        return $this->roles()
+            ->where('roles.is_active', true)
+            ->whereHas('permissions', function ($query) use ($permissionName) {
+                $query->where('permissions.name', $permissionName)
+                    ->where('permissions.is_active', true);
+            })
+            ->exists();
+    }
+
+    public function hasAnyPermission(array $permissionNames): bool
+    {
+        if ($permissionNames === []) {
+            return false;
+        }
+
+        return $this->roles()
+            ->where('roles.is_active', true)
+            ->whereHas('permissions', function ($query) use ($permissionNames) {
+                $query->whereIn('permissions.name', $permissionNames)
+                    ->where('permissions.is_active', true);
+            })
+            ->exists();
+    }
+
+    public function restoreExpiredSuspension(): void
+    {
+        if (
+            $this->account_status === 'suspended'
+            && $this->suspension_ends_at
+            && $this->suspension_ends_at->isPast()
+        ) {
+            $this->forceFill([
+                'account_status' => 'active',
+                'is_active' => true,
+                'suspended_at' => null,
+                'suspension_ends_at' => null,
+                'suspension_reason' => null,
+            ])->save();
+        }
+    }
+
+    public function canAccessApplication(): bool
+    {
+        $this->restoreExpiredSuspension();
+
+        return (bool) $this->is_active
+            && ($this->account_status ?? 'active') === 'active';
     }
 
     /**
@@ -278,5 +351,14 @@ class User extends Authenticatable
     public function revokeAllTokens(): void
     {
         $this->tokens()->delete();
+        RefreshToken::query()
+            ->where('user_id', $this->id)
+            ->active()
+            ->update([
+                'is_active' => false,
+                'is_revoked' => true,
+                'revoked_at' => now(),
+                'updated_at' => now(),
+            ]);
     }
 }

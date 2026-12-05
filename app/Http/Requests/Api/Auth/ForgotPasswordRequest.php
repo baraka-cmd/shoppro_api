@@ -26,7 +26,7 @@ class ForgotPasswordRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => 'required|string|email|exists:users,email',
+            'email' => 'required|string|email',
         ];
     }
 
@@ -41,7 +41,6 @@ class ForgotPasswordRequest extends FormRequest
             'email.required' => 'L\'adresse email est obligatoire',
             'email.email' => 'L\'adresse email est invalide',
             'email.string' => 'L\'adresse email doit être une chaîne de caractères',
-            'email.exists' => 'Aucun compte n\'est associé à cette adresse email',
         ];
     }
 

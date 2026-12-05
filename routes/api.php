@@ -16,7 +16,18 @@ use App\Http\Controllers\Api\Admin\AdminStockController;
 use App\Http\Controllers\Api\Admin\AdminPromotionController;
 use App\Http\Controllers\Api\Admin\AdminSettingController;
 use App\Http\Controllers\Api\Admin\AdminNotificationController;
+use App\Http\Controllers\Api\Admin\AdminNotificationCampaignController;
 use App\Http\Controllers\Api\Admin\AdminUserController;
+use App\Http\Controllers\Api\Admin\AdminSellerController;
+use App\Http\Controllers\Api\Admin\AdminKycController;
+use App\Http\Controllers\Api\Admin\AdminAccessController;
+use App\Http\Controllers\Api\Admin\AdminAuditController;
+use App\Http\Controllers\Api\Admin\AdminLegalDocumentController;
+use App\Http\Controllers\Api\Admin\AdminFaqController;
+use App\Http\Controllers\Api\Admin\AdminFaqCategoryController;
+use App\Http\Controllers\Api\Admin\AdminCatalogController;
+use App\Http\Controllers\Api\Admin\AdminProductController;
+use App\Http\Controllers\Api\Admin\AdminReportController;
 use App\Http\Controllers\Api\Support\FaqController;
 use App\Http\Controllers\Api\Support\FaqCategoryController;
 use App\Http\Controllers\Api\Support\SupportTicketController;
@@ -47,11 +58,18 @@ Route::prefix('v1')->group(function () {
     
     // ============ AUTHENTIFICATION ============
     Route::prefix('auth')->group(function () {
-        Route::post('/register', [AuthController::class, 'register']);
-        Route::post('/login', [AuthController::class, 'login']);
-        Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
-        Route::post('/reset-password', [AuthController::class, 'resetPassword']);
-        Route::post('/refresh-token', [AuthController::class, 'refreshToken']);
+        Route::post('/register', [AuthController::class, 'register'])
+            ->middleware('throttle:auth');
+        Route::post('/register/seller', [AuthController::class, 'registerSeller'])
+            ->middleware(['throttle:5,1', 'throttle:auth']);
+        Route::post('/login', [AuthController::class, 'login'])
+            ->middleware('throttle:auth');
+        Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])
+            ->middleware('throttle:auth');
+        Route::post('/reset-password', [AuthController::class, 'resetPassword'])
+            ->middleware('throttle:auth');
+        Route::post('/refresh-token', [AuthController::class, 'refreshToken'])
+            ->middleware('throttle:auth');
     });
     
     // ============ PRODUITS (PUBLIC) ============
@@ -217,7 +235,7 @@ Route::prefix('v1')->middleware(['auth:sanctum', 'user.active'])->group(function
 // ============================================
 // 👑 ROUTES ADMIN (RÔLE ADMIN REQUIS)
 // ============================================
-Route::prefix('v1/admin')->middleware(['auth:sanctum', 'user.active', 'role:admin'])->group(function () {
+Route::prefix('v1/admin')->middleware(['auth:sanctum', 'user.active', 'admin.panel'])->group(function () {
 
     Route::put('/shipments/{shipmentId}/driver', [
         AdminShipmentDriverController::class,
@@ -226,26 +244,33 @@ Route::prefix('v1/admin')->middleware(['auth:sanctum', 'user.active', 'role:admi
     
     // ============ GESTION DES PRODUITS ============
     Route::prefix('products')->group(function () {
-        Route::post('/', [ProductController::class, 'store']);
-        Route::put('/{id}', [ProductController::class, 'update']);
-        Route::delete('/{id}', [ProductController::class, 'destroy']);
-        Route::post('/{id}/restore', [ProductController::class, 'restore']);
+        Route::get('/', [AdminProductController::class, 'index']);
+        Route::get('/stats', [AdminProductController::class, 'stats']);
+        Route::get('/owners', [AdminProductController::class, 'owners']);
+        Route::get('/{id}/history', [AdminProductController::class, 'history'])->whereNumber('id');
+        Route::get('/{id}', [AdminProductController::class, 'show'])->whereNumber('id');
+        Route::post('/', [AdminProductController::class, 'store']);
+        Route::put('/{id}', [AdminProductController::class, 'update'])->whereNumber('id');
+        Route::delete('/{id}', [AdminProductController::class, 'destroy'])->whereNumber('id');
+        Route::post('/{id}/restore', [AdminProductController::class, 'restore'])->whereNumber('id');
         Route::post('/{id}/images', [ProductController::class, 'uploadImages']);
         Route::delete('/{id}/images/{imageId}', [ProductController::class, 'deleteImage']);
     });
     
     // ============ GESTION DES CATÉGORIES ============
     Route::prefix('categories')->group(function () {
-        Route::post('/', [CategoryController::class, 'store']);
-        Route::put('/{id}', [CategoryController::class, 'update']);
-        Route::delete('/{id}', [CategoryController::class, 'destroy']);
+        Route::get('/', [AdminCatalogController::class, 'categories']);
+        Route::post('/', [AdminCatalogController::class, 'storeCategory']);
+        Route::put('/{id}', [AdminCatalogController::class, 'updateCategory'])->whereNumber('id');
+        Route::delete('/{id}', [AdminCatalogController::class, 'destroyCategory'])->whereNumber('id');
     });
     
     // ============ GESTION DES MARQUES ============
     Route::prefix('brands')->group(function () {
-        Route::post('/', [BrandController::class, 'store']);
-        Route::put('/{id}', [BrandController::class, 'update']);
-        Route::delete('/{id}', [BrandController::class, 'destroy']);
+        Route::get('/', [AdminCatalogController::class, 'brands']);
+        Route::post('/', [AdminCatalogController::class, 'storeBrand']);
+        Route::put('/{id}', [AdminCatalogController::class, 'updateBrand'])->whereNumber('id');
+        Route::delete('/{id}', [AdminCatalogController::class, 'destroyBrand'])->whereNumber('id');
     });
 
 // ============ UTILISATEURS ============
@@ -263,11 +288,102 @@ Route::prefix('users')->group(function () {
     Route::put('/{id}/role', [AdminUserController::class, 'changeRole']);
     Route::post('/{id}/activate', [AdminUserController::class, 'activate']);
     Route::post('/{id}/deactivate', [AdminUserController::class, 'deactivate']);
+    Route::post('/{id}/suspend', [AdminUserController::class, 'suspend']);
+    Route::post('/{id}/unsuspend', [AdminUserController::class, 'unsuspend']);
+    Route::post('/{id}/ban', [AdminUserController::class, 'ban']);
+    Route::post('/{id}/unban', [AdminUserController::class, 'unban']);
 
     // 🆕 NOUVELLES ROUTES AVATAR
     Route::post('/{id}/avatar', [AdminUserController::class, 'uploadAvatar']);
     Route::delete('/{id}/avatar', [AdminUserController::class, 'deleteAvatar']);
 });
+
+    // ============ VENDEURS ET BOUTIQUES ============
+    Route::prefix('sellers')->group(function () {
+        Route::get('/stats', [AdminSellerController::class, 'stats']);
+        Route::get('/', [AdminSellerController::class, 'index']);
+        Route::get('/{id}/history', [AdminSellerController::class, 'history'])->whereNumber('id');
+        Route::get('/{id}', [AdminSellerController::class, 'show'])->whereNumber('id');
+        Route::put('/{id}', [AdminSellerController::class, 'update'])->whereNumber('id');
+        Route::patch('/{id}', [AdminSellerController::class, 'update'])->whereNumber('id');
+        Route::post('/{id}/activate', [AdminSellerController::class, 'activate'])->whereNumber('id');
+        Route::post('/{id}/deactivate', [AdminSellerController::class, 'deactivate'])->whereNumber('id');
+        Route::post('/{id}/suspend', [AdminSellerController::class, 'suspend'])->whereNumber('id');
+        Route::post('/{id}/unsuspend', [AdminSellerController::class, 'unsuspend'])->whereNumber('id');
+        Route::patch('/{id}/feature', [AdminSellerController::class, 'feature'])->whereNumber('id');
+    });
+
+    // ============ DOSSIERS KYC ============
+    Route::prefix('kyc')->group(function () {
+        Route::get('/stats', [AdminKycController::class, 'stats']);
+        Route::get('/', [AdminKycController::class, 'index']);
+        Route::get('/{id}/history', [AdminKycController::class, 'history'])->whereNumber('id');
+        Route::get('/{id}/identity-number', [AdminKycController::class, 'identityNumber'])->whereNumber('id');
+        Route::get('/{id}/documents/{documentId}', [AdminKycController::class, 'document'])
+            ->whereNumber(['id', 'documentId']);
+        Route::get('/{id}', [AdminKycController::class, 'show'])->whereNumber('id');
+        Route::post('/{id}/claim', [AdminKycController::class, 'claim'])->whereNumber('id');
+        Route::post('/{id}/request-correction', [AdminKycController::class, 'requestCorrection'])->whereNumber('id');
+        Route::post('/{id}/approve', [AdminKycController::class, 'approve'])->whereNumber('id');
+        Route::post('/{id}/reject', [AdminKycController::class, 'reject'])->whereNumber('id');
+    });
+
+    // ============ PERMISSIONS DU PERSONNEL ADMINISTRATIF ============
+    Route::prefix('access')->group(function () {
+        Route::get('/permissions', [AdminAccessController::class, 'permissions']);
+        Route::get('/staff-role', [AdminAccessController::class, 'staffRole']);
+        Route::put('/staff-role/permissions', [AdminAccessController::class, 'updateStaffRolePermissions']);
+        Route::get('/roles', [AdminAccessController::class, 'roles']);
+        Route::post('/roles', [AdminAccessController::class, 'storeRole']);
+        Route::put('/roles/{id}', [AdminAccessController::class, 'updateRole'])->whereNumber('id');
+        Route::delete('/roles/{id}', [AdminAccessController::class, 'destroyRole'])->whereNumber('id');
+        Route::get('/staff', [AdminAccessController::class, 'staff']);
+        Route::put('/staff/{userId}/roles', [AdminAccessController::class, 'updateStaffRoles'])
+            ->whereNumber('userId');
+    });
+
+    // ============ AUDIT ET ÉVÉNEMENTS DE SÉCURITÉ ============
+    Route::prefix('audit')->group(function () {
+        Route::get('/logs/export', [AdminAuditController::class, 'export']);
+        Route::get('/logs', [AdminAuditController::class, 'logs']);
+        Route::get('/security', [AdminAuditController::class, 'securityEvents']);
+        Route::get('/technical', [AdminAuditController::class, 'technical']);
+    });
+
+    // ============ DOCUMENTS LÉGAUX ============
+    Route::prefix('legal-documents')->group(function () {
+        Route::get('/', [AdminLegalDocumentController::class, 'index']);
+        Route::post('/', [AdminLegalDocumentController::class, 'store']);
+        Route::get('/{id}/versions', [AdminLegalDocumentController::class, 'versions'])->whereNumber('id');
+        Route::post('/{id}/submit-review', [AdminLegalDocumentController::class, 'submitForReview'])->whereNumber('id');
+        Route::post('/{id}/approve', [AdminLegalDocumentController::class, 'approve'])->whereNumber('id');
+        Route::get('/{id}', [AdminLegalDocumentController::class, 'show'])->whereNumber('id');
+        Route::put('/{id}', [AdminLegalDocumentController::class, 'update'])->whereNumber('id');
+        Route::post('/{id}/publish', [AdminLegalDocumentController::class, 'publish'])->whereNumber('id');
+        Route::post('/{id}/unpublish', [AdminLegalDocumentController::class, 'unpublish'])->whereNumber('id');
+        Route::delete('/{id}', [AdminLegalDocumentController::class, 'destroy'])->whereNumber('id');
+    });
+
+    // ============ FAQ ADMINISTRATIVES ============
+    Route::prefix('faqs')->group(function () {
+        Route::get('/stats', [AdminFaqController::class, 'stats']);
+        Route::get('/', [AdminFaqController::class, 'index']);
+        Route::post('/', [AdminFaqController::class, 'store']);
+        Route::get('/{id}', [AdminFaqController::class, 'show'])->whereNumber('id');
+        Route::put('/{id}', [AdminFaqController::class, 'update'])->whereNumber('id');
+        Route::post('/{id}/publish', [AdminFaqController::class, 'publish'])->whereNumber('id');
+        Route::post('/{id}/unpublish', [AdminFaqController::class, 'unpublish'])->whereNumber('id');
+        Route::delete('/{id}', [AdminFaqController::class, 'destroy'])->whereNumber('id');
+    });
+    Route::prefix('faq-categories')->group(function () {
+        Route::get('/', [AdminFaqCategoryController::class, 'index']);
+        Route::post('/', [AdminFaqCategoryController::class, 'store']);
+        Route::put('/reorder', [AdminFaqCategoryController::class, 'reorder']);
+        Route::post('/{id}/publish', [AdminFaqCategoryController::class, 'publish'])->whereNumber('id');
+        Route::post('/{id}/unpublish', [AdminFaqCategoryController::class, 'unpublish'])->whereNumber('id');
+        Route::put('/{id}', [AdminFaqCategoryController::class, 'update'])->whereNumber('id');
+        Route::delete('/{id}', [AdminFaqCategoryController::class, 'destroy'])->whereNumber('id');
+    });
 
     // ============ GESTION DES BANNIÈRES ============
     Route::prefix('banners')->group(function () {
@@ -277,6 +393,13 @@ Route::prefix('users')->group(function () {
     });
 
     // ============ DASHBOARD ============
+    Route::prefix('reports')->group(function () {
+        Route::get('/sellers', [AdminReportController::class, 'sellers']);
+        Route::get('/products', [AdminReportController::class, 'products']);
+        Route::get('/customers', [AdminReportController::class, 'customers']);
+        Route::get('/operations', [AdminReportController::class, 'operations']);
+    });
+
     Route::prefix('dashboard')->group(function () {
         Route::get('/stats', [DashboardController::class, 'stats']);
         Route::get('/stats/period', [DashboardController::class, 'statsByPeriod']);
@@ -305,6 +428,7 @@ Route::prefix('orders')->group(function () {
     // LISTE ET FILTRES
     // ============================================
     Route::get('/', [AdminOrderController::class, 'index']);
+    Route::get('/sellers', [AdminOrderController::class, 'sellers']);
     Route::get('/pending', [AdminOrderController::class, 'pending']);
     Route::get('/confirmed', [AdminOrderController::class, 'confirmed']);
     Route::get('/processing', [AdminOrderController::class, 'processing']);
@@ -415,6 +539,8 @@ Route::prefix('orders')->group(function () {
         Route::get('/out', [AdminStockController::class, 'outOfStock']);
         Route::get('/movements', [AdminStockController::class, 'movements']);
         Route::get('/stats', [AdminStockController::class, 'stats']);
+        Route::get('/warehouses', [AdminStockController::class, 'warehouses']);
+        Route::post('/', [AdminStockController::class, 'store']);
         Route::get('/{id}', [AdminStockController::class, 'show']);
         Route::post('/{id}/reserve', [AdminStockController::class, 'reserve']);
         Route::post('/{id}/release', [AdminStockController::class, 'release']);
@@ -455,6 +581,7 @@ Route::prefix('orders')->group(function () {
         Route::get('/check-key/{key}', [AdminSettingController::class, 'checkKey']);
         Route::get('/stats/count', [AdminSettingController::class, 'statsCount']);
         Route::get('/stats/by-group', [AdminSettingController::class, 'statsByGroup']);
+        Route::get('/{key}/history', [AdminSettingController::class, 'history']);
         Route::get('/group/{group}', [AdminSettingController::class, 'byGroup']);
         Route::get('/{key}', [AdminSettingController::class, 'show']);
         Route::post('/', [AdminSettingController::class, 'store']);
@@ -470,6 +597,15 @@ Route::prefix('orders')->group(function () {
 
     // ============ NOTIFICATIONS ============
     Route::prefix('notifications')->group(function () {
+        Route::prefix('campaigns')->middleware('throttle:10,1')->group(function () {
+            Route::get('/', [AdminNotificationCampaignController::class, 'index']);
+            Route::post('/', [AdminNotificationCampaignController::class, 'store']);
+            Route::get('/{id}', [AdminNotificationCampaignController::class, 'show'])->whereNumber('id');
+            Route::put('/{id}', [AdminNotificationCampaignController::class, 'update'])->whereNumber('id');
+            Route::post('/{id}/schedule', [AdminNotificationCampaignController::class, 'schedule'])->whereNumber('id');
+            Route::post('/{id}/send', [AdminNotificationCampaignController::class, 'send'])->whereNumber('id');
+            Route::post('/{id}/cancel', [AdminNotificationCampaignController::class, 'cancel'])->whereNumber('id');
+        });
         Route::get('/', [AdminNotificationController::class, 'index']);
         Route::get('/unread', [AdminNotificationController::class, 'unread']);
         Route::get('/read', [AdminNotificationController::class, 'read']);
@@ -523,9 +659,11 @@ Route::prefix('orders')->group(function () {
 // FAQ (PUBLIQUES)
 // ============================================
 Route::prefix('faqs')->group(function () {
-    Route::get('/', [FaqController::class, 'index']);
-    Route::get('/{id}', [FaqController::class, 'show']);
-    Route::post('/{id}/helpful', [FaqController::class, 'markHelpful']);
+    Route::get('/', [FaqController::class, 'index'])->middleware('throttle:60,1');
+    Route::get('/{id}', [FaqController::class, 'show'])->whereNumber('id')->middleware('throttle:60,1');
+    Route::post('/{id}/helpful', [FaqController::class, 'markHelpful'])
+        ->whereNumber('id')
+        ->middleware('throttle:20,1');
 });
 
 // ============================================
@@ -562,6 +700,10 @@ Route::prefix('legal/document')->group(function () {
 // TICKETS DE SUPPORT (AUTHENTIFIÉES)
 // ============================================
 Route::middleware(['auth:sanctum', 'user.active'])->group(function () {
+    Route::post('/legal/documents/{id}/accept', [LegalDocumentController::class, 'accept'])
+        ->whereNumber('id')
+        ->middleware('throttle:20,1');
+
     Route::prefix('support/tickets')->group(function () {
         Route::get('/', [SupportTicketController::class, 'index']);
         Route::post('/', [SupportTicketController::class, 'store']);
@@ -576,6 +718,53 @@ Route::middleware(['auth:sanctum', 'user.active'])->group(function () {
     });
 });
 
+// Versioned compatibility routes used by the mobile application.
+Route::prefix('v1')->group(function () {
+    Route::prefix('faqs')->group(function () {
+        Route::get('/', [FaqController::class, 'index'])->middleware('throttle:60,1');
+        Route::get('/{id}', [FaqController::class, 'show'])->whereNumber('id')->middleware('throttle:60,1');
+        Route::post('/{id}/helpful', [FaqController::class, 'markHelpful'])
+            ->whereNumber('id')
+            ->middleware('throttle:20,1');
+    });
+
+    Route::prefix('faq-categories')->group(function () {
+        Route::get('/', [FaqCategoryController::class, 'index']);
+        Route::get('/{id}', [FaqCategoryController::class, 'show'])->whereNumber('id');
+    });
+
+    Route::post('/contact', [ContactController::class, 'store'])->middleware('throttle:10,1');
+
+    Route::prefix('legal/documents')->group(function () {
+        Route::get('/', [LegalDocumentController::class, 'index']);
+        Route::get('/type/{type}', [LegalDocumentController::class, 'showByType']);
+        Route::get('/{slug}', [LegalDocumentController::class, 'show']);
+    });
+
+    Route::prefix('legal/document')->group(function () {
+        Route::get('/', [LegalDocumentController::class, 'index']);
+        Route::get('/type/{type}', [LegalDocumentController::class, 'showByType']);
+        Route::get('/{slug}', [LegalDocumentController::class, 'show']);
+    });
+
+    Route::middleware(['auth:sanctum', 'user.active'])->group(function () {
+        Route::post('/legal/documents/{id}/accept', [LegalDocumentController::class, 'accept'])
+            ->whereNumber('id')
+            ->middleware('throttle:20,1');
+
+        Route::prefix('support/tickets')->group(function () {
+            Route::get('/', [SupportTicketController::class, 'index']);
+            Route::post('/', [SupportTicketController::class, 'store']);
+            Route::get('/{id}', [SupportTicketController::class, 'show'])->whereNumber('id');
+            Route::post('/{id}/close', [SupportTicketController::class, 'close'])->whereNumber('id');
+        });
+
+        Route::prefix('support/tickets/{ticketId}/messages')->group(function () {
+            Route::get('/', [TicketMessageController::class, 'index'])->whereNumber('ticketId');
+            Route::post('/', [TicketMessageController::class, 'store'])->whereNumber('ticketId');
+        });
+    });
+});
 
 
 
@@ -603,9 +792,19 @@ Route::prefix('v1/seller/profile')
         Route::post('/logo', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'uploadLogo']);
         Route::post('/banner', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'uploadBanner']);
         Route::post('/submit-kyc', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'submitKyc']);
+        Route::get('/kyc', [\App\Http\Controllers\Api\Seller\SellerProfileController::class, 'kycStatus']);
     });
 
-    
+Route::prefix('v1/seller/dashboard')
+    ->middleware(['auth:sanctum', 'user.active', 'role:seller,admin', 'seller.active:false'])
+    ->group(function () {
+        Route::get('/', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'index']);
+        Route::get('/sales-chart', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'salesChart']);
+        Route::get('/recent-orders', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'recentOrders']);
+        Route::get('/top-products', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'topProducts']);
+        Route::get('/alerts', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'alerts']);
+    });
+
 // ============================================
 // 🏪 ROUTES VENDEUR (RÔLE VENDEUR OU ADMIN)
 // ============================================
@@ -617,18 +816,6 @@ Route::prefix('v1/seller/profile')
 Route::prefix('v1/seller')
     ->middleware(['auth:sanctum', 'user.active', 'role:seller,admin', 'seller.active'])
     ->group(function () {
-
-        // ============================================
-        // 📊 DASHBOARD VENDEUR
-        // ============================================
-        Route::prefix('dashboard')->group(function () {
-            Route::get('/', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'index']);
-            Route::get('/sales-chart', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'salesChart']);
-            Route::get('/recent-orders', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'recentOrders']);
-            Route::get('/top-products', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'topProducts']);
-            Route::get('/alerts', [\App\Http\Controllers\Api\Seller\SellerDashboardController::class, 'alerts']);
-        });
-
         // ============================================
         // 📦 PRODUITS VENDEUR
         // ============================================

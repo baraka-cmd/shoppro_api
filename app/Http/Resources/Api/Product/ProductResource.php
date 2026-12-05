@@ -118,6 +118,7 @@ class ProductResource extends JsonResource
             'favorites_count' => $this->favorites_count,
             'average_rating' => $this->average_rating,
             'reviews_count' => $this->reviews_count,
+            'seller_id' => $this->seller_id,
             
             // Badges
             'is_featured' => $this->is_featured,

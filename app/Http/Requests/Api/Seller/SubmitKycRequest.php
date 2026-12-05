@@ -4,6 +4,8 @@ namespace App\Http\Requests\Api\Seller;
 
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rules\File;
+use App\Models\Seller\SellerKycSubmission;
+use App\Models\Seller\SellerProfile;
 
 /**
  * Request : SubmitKycRequest
@@ -42,13 +44,8 @@ class SubmitKycRequest extends FormRequest
     {
         $user = $this->user();
 
-        if (!$user || (!$user->isSeller() && !$user->isAdmin())) {
+        if (!$user || !$user->isSeller()) {
             return false;
-        }
-
-        // Admin peut soumettre pour n'importe qui (super-pouvoir)
-        if ($user->isAdmin()) {
-            return true;
         }
 
         $profile = $user->sellerProfile;
@@ -57,11 +54,16 @@ class SubmitKycRequest extends FormRequest
             return false;
         }
 
-        // Un vendeur peut soumettre son KYC si :
-        // - il n'a jamais soumis (pending)
-        // - ou si son KYC a été rejeté
-        // Il NE PEUT PAS soumettre si déjà verified ou en cours (pending avec soumission déjà faite)
-        return in_array($profile->kyc_status, ['pending', 'rejected'], true);
+        if ($profile->kyc_status === SellerProfile::KYC_VERIFIED) {
+            return false;
+        }
+
+        $latest = $user->kycSubmissions()->latest('version')->first();
+
+        return !$latest || in_array($latest->status, [
+            SellerKycSubmission::STATUS_CORRECTION_REQUESTED,
+            SellerKycSubmission::STATUS_REJECTED,
+        ], true);
     }
 
     /**
@@ -89,22 +91,19 @@ class SubmitKycRequest extends FormRequest
 
             'id_document' => [
                 'required',
-                File::image()
-                    ->types(['jpeg', 'jpg', 'png', 'webp', 'pdf'])
+                File::types(['jpeg', 'jpg', 'png', 'webp', 'pdf'])
                     ->max(5 * 1024), // 5 Mo
             ],
 
             'business_license' => [
                 'nullable',
-                File::image()
-                    ->types(['jpeg', 'jpg', 'png', 'webp', 'pdf'])
+                File::types(['jpeg', 'jpg', 'png', 'webp', 'pdf'])
                     ->max(5 * 1024),
             ],
 
             'selfie' => [
                 'nullable',
-                File::image()
-                    ->types(['jpeg', 'jpg', 'png', 'webp'])
+                File::image()->types(['jpeg', 'jpg', 'png', 'webp'])
                     ->max(3 * 1024), // 3 Mo
             ],
 

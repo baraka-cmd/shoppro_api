@@ -49,6 +49,38 @@ class RolesAndPermissionsSeeder extends Seeder
             
             // Paramètres
             ['name' => 'manage-settings', 'display_name' => 'Gérer les paramètres', 'group' => 'settings', 'action' => 'manage'],
+
+            // Administration marketplace
+            ['name' => 'admin.sellers.view', 'display_name' => 'Voir les vendeurs', 'group' => 'sellers', 'action' => 'read'],
+            ['name' => 'admin.sellers.update', 'display_name' => 'Modifier les boutiques', 'group' => 'sellers', 'action' => 'update'],
+            ['name' => 'admin.sellers.suspend', 'display_name' => 'Suspendre une boutique', 'group' => 'sellers', 'action' => 'suspend'],
+            ['name' => 'admin.sellers.activate', 'display_name' => 'Activer une boutique', 'group' => 'sellers', 'action' => 'activate'],
+            ['name' => 'admin.sellers.feature', 'display_name' => 'Mettre une boutique en avant', 'group' => 'sellers', 'action' => 'feature'],
+            ['name' => 'admin.sellers.finance', 'display_name' => 'Consulter les finances vendeur', 'group' => 'sellers', 'action' => 'finance'],
+            ['name' => 'admin.sellers.history', 'display_name' => 'Consulter l’historique vendeur', 'group' => 'sellers', 'action' => 'history'],
+            ['name' => 'admin.kyc.view', 'display_name' => 'Consulter les dossiers KYC', 'group' => 'kyc', 'action' => 'read'],
+            ['name' => 'admin.kyc.review', 'display_name' => 'Examiner les dossiers KYC', 'group' => 'kyc', 'action' => 'review'],
+            ['name' => 'admin.kyc.approve', 'display_name' => 'Valider les dossiers KYC', 'group' => 'kyc', 'action' => 'approve'],
+            ['name' => 'admin.kyc.reject', 'display_name' => 'Refuser les dossiers KYC', 'group' => 'kyc', 'action' => 'reject'],
+            ['name' => 'admin.kyc.view_sensitive', 'display_name' => 'Consulter les données KYC sensibles', 'group' => 'kyc', 'action' => 'view_sensitive'],
+            ['name' => 'admin.users.view', 'display_name' => 'Consulter les utilisateurs', 'group' => 'users', 'action' => 'read'],
+            ['name' => 'admin.users.create', 'display_name' => 'Créer des utilisateurs', 'group' => 'users', 'action' => 'create'],
+            ['name' => 'admin.users.update', 'display_name' => 'Modifier les utilisateurs', 'group' => 'users', 'action' => 'update'],
+            ['name' => 'admin.users.suspend', 'display_name' => 'Suspendre les utilisateurs', 'group' => 'users', 'action' => 'suspend'],
+            ['name' => 'admin.users.ban', 'display_name' => 'Bannir les utilisateurs', 'group' => 'users', 'action' => 'ban'],
+            ['name' => 'admin.users.restore', 'display_name' => 'Restaurer les utilisateurs', 'group' => 'users', 'action' => 'restore'],
+            ['name' => 'admin.users.delete', 'display_name' => 'Supprimer les utilisateurs', 'group' => 'users', 'action' => 'delete'],
+            ['name' => 'admin.users.manage_roles', 'display_name' => 'Gérer les rôles utilisateurs', 'group' => 'users', 'action' => 'manage_roles'],
+            ['name' => 'admin.users.manage_permissions', 'display_name' => 'Gérer les permissions du personnel', 'group' => 'users', 'action' => 'manage_permissions'],
+            ['name' => 'admin.audit.view', 'display_name' => 'Consulter les audits administratifs', 'group' => 'audit', 'action' => 'read'],
+            ['name' => 'admin.products.view', 'display_name' => 'Consulter le catalogue produits', 'group' => 'products', 'action' => 'read'],
+            ['name' => 'admin.products.manage', 'display_name' => 'Gérer les produits', 'group' => 'products', 'action' => 'manage'],
+            ['name' => 'admin.catalog.view', 'display_name' => 'Consulter catégories et marques', 'group' => 'catalog', 'action' => 'read'],
+            ['name' => 'admin.catalog.manage', 'display_name' => 'Gérer catégories et marques', 'group' => 'catalog', 'action' => 'manage'],
+            ['name' => 'admin.orders.view', 'display_name' => 'Consulter les commandes marketplace', 'group' => 'orders', 'action' => 'read'],
+            ['name' => 'admin.orders.manage', 'display_name' => 'Gérer les commandes marketplace', 'group' => 'orders', 'action' => 'manage'],
+            ['name' => 'admin.stocks.view', 'display_name' => 'Consulter les stocks marketplace', 'group' => 'stocks', 'action' => 'read'],
+            ['name' => 'admin.stocks.adjust', 'display_name' => 'Ajuster les stocks marketplace', 'group' => 'stocks', 'action' => 'adjust'],
         ];
 
         foreach ($permissions as $permission) {
@@ -65,6 +97,13 @@ class RolesAndPermissionsSeeder extends Seeder
                 'display_name' => 'Administrateur',
                 'description' => 'Accès complet à toutes les fonctionnalités',
                 'level' => 100,
+                'is_system' => true,
+            ],
+            [
+                'name' => 'admin_staff',
+                'display_name' => 'Personnel administratif',
+                'description' => 'Accès limité aux modules accordés par permission.',
+                'level' => 80,
                 'is_system' => true,
             ],
             [

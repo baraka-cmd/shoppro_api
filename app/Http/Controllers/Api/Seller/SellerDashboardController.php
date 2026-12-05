@@ -9,6 +9,7 @@ use App\Models\Order\Order;
 use App\Models\Order\OrderItem;
 use App\Models\Review\Review;
 use App\Models\Seller\SellerProfile;
+use App\Models\Seller\SellerKycSubmission;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\JsonResponse;
@@ -26,7 +27,7 @@ use Throwable;
 class SellerDashboardController extends Controller
 {
     private const CACHE_TTL = 300;
-    private const CACHE_PREFIX = 'seller:dashboard:v4';
+    private const CACHE_PREFIX = 'seller:dashboard:v5';
 
     public function index(Request $request): JsonResponse
     {
@@ -39,7 +40,7 @@ class SellerDashboardController extends Controller
             }
 
             // On convertit en tableau pour le cache
-            $profileData = $profile->toArray();
+            $profileData = $this->profileDataWithKycSubmission($profile);
             $cacheKey = $this->cacheKey('index', $sellerId);
             $fromCache = Cache::has($cacheKey);
 
@@ -141,7 +142,10 @@ class SellerDashboardController extends Controller
                 return $this->error('Profil vendeur introuvable.', Response::HTTP_NOT_FOUND);
             }
 
-            $alerts = $this->buildAlerts($sellerId, $profile->toArray());
+            $alerts = $this->buildAlerts(
+                $sellerId,
+                $this->profileDataWithKycSubmission($profile)
+            );
 
             return response()->json([
                 'success' => true,
@@ -281,9 +285,35 @@ class SellerDashboardController extends Controller
     {
         $alerts = [];
         $kycStatus = $profileData['kyc_status'] ?? 'pending';
+        $submissionStatus = $profileData['kyc_submission_status'] ?? null;
 
-        if ($kycStatus === 'pending') {
-            $alerts[] = ['type' => 'kyc_pending', 'level' => 'warning', 'message' => 'Votre KYC est en attente de validation.', 'count' => 1, 'action' => 'profile'];
+        if ($submissionStatus === SellerKycSubmission::STATUS_CORRECTION_REQUESTED) {
+            $alerts[] = [
+                'type' => 'kyc_correction',
+                'level' => 'warning',
+                'message' => $profileData['kyc_feedback'] ?? 'Une correction est nécessaire pour votre dossier KYC.',
+                'count' => 1,
+                'action' => 'profile',
+            ];
+        } elseif ($kycStatus === 'pending' && $submissionStatus === null) {
+            $alerts[] = [
+                'type' => 'kyc_not_submitted',
+                'level' => 'warning',
+                'message' => 'Soumettez une pièce d’identité pour démarrer la vérification.',
+                'count' => 1,
+                'action' => 'profile',
+            ];
+        } elseif ($kycStatus === 'pending' && in_array($submissionStatus, [
+            SellerKycSubmission::STATUS_SUBMITTED,
+            SellerKycSubmission::STATUS_UNDER_REVIEW,
+        ], true)) {
+            $alerts[] = [
+                'type' => 'kyc_pending',
+                'level' => 'warning',
+                'message' => 'Votre KYC est en attente de validation.',
+                'count' => 1,
+                'action' => 'profile',
+            ];
         }
 
         if ($kycStatus === 'rejected') {
@@ -316,6 +346,22 @@ class SellerDashboardController extends Controller
         }
 
         return $alerts;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function profileDataWithKycSubmission(SellerProfile $profile): array
+    {
+        $submission = $profile->latestKycSubmission;
+        $data = $profile->toArray();
+        $data['kyc_submission_status'] = $submission?->status;
+        $data['kyc_feedback'] = in_array($submission?->status, [
+            SellerKycSubmission::STATUS_CORRECTION_REQUESTED,
+            SellerKycSubmission::STATUS_REJECTED,
+        ], true) ? $submission?->decision_reason : null;
+
+        return $data;
     }
 
     private function fetchRecentOrdersArray(int $sellerId, int $limit = 5): array

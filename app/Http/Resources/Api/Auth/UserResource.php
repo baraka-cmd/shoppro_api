@@ -42,13 +42,26 @@ class UserResource extends JsonResource
             
             // Rôles
             'roles' => $this->whenLoaded('roles', function () {
-                return $this->roles->map(function ($role) {
-                    return [
-                        'id' => $role->id,
-                        'name' => $role->name,
-                        'display_name' => $role->display_name,
-                    ];
-                });
+                return $this->roles
+                    ->where('is_active', true)
+                    ->map(function ($role) {
+                        return [
+                            'id' => $role->id,
+                            'name' => $role->name,
+                            'display_name' => $role->display_name,
+                        ];
+                    });
+            }),
+            'permissions' => $this->whenLoaded('roles', function () {
+                $this->roles->loadMissing('permissions');
+
+                return $this->roles
+                    ->where('is_active', true)
+                    ->flatMap(fn ($role) => $role->permissions
+                        ->where('is_active', true)
+                        ->pluck('name'))
+                    ->unique()
+                    ->values();
             }),
             
             // Statistiques
@@ -61,8 +74,9 @@ class UserResource extends JsonResource
             
             // Statut du compte
             'is_active' => $this->is_active ?? true,
-            'is_banned' => $this->is_banned ?? false,
-            'is_suspended' => $this->is_suspended ?? false,
+            'account_status' => $this->account_status ?? (($this->is_active ?? true) ? 'active' : 'deactivated'),
+            'is_banned' => $this->account_status === 'banned',
+            'is_suspended' => $this->account_status === 'suspended',
             'is_verified' => $this->email_verified_at !== null,
             
             // Dates

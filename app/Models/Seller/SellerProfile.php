@@ -70,6 +70,8 @@ class SellerProfile extends Model
         'user_id',
         'shop_name',
         'shop_slug',
+        'shop_category',
+        'seller_type',
         'description',
         'logo',
         'banner',
@@ -93,11 +95,16 @@ class SellerProfile extends Model
         'average_rating',
         'reviews_count',
         'is_active',
+        'is_suspended',
+        'suspended_at',
+        'suspension_reason',
         'is_featured',
         'is_verified',
         'onboarding_completed_at',
         'onboarding_dismissed_at',
         'onboarding_steps',
+        'terms_accepted_at',
+        'seller_terms_accepted_at',
     ];
 
     protected $casts = [
@@ -111,9 +118,13 @@ class SellerProfile extends Model
         'sales_count'     => 'integer',
         'reviews_count'   => 'integer',
         'is_active'       => 'boolean',
+        'is_suspended'    => 'boolean',
+        'suspended_at'    => 'datetime',
         'is_featured'     => 'boolean',
         'is_verified'     => 'boolean',
         'kyc_verified_at' => 'datetime',
+        'terms_accepted_at' => 'datetime',
+        'seller_terms_accepted_at' => 'datetime',
         'onboarding_completed_at' => 'datetime',
         'onboarding_dismissed_at' => 'datetime',
         'onboarding_steps'        => 'array',
@@ -180,6 +191,16 @@ class SellerProfile extends Model
         return $this->hasMany(\App\Models\Catalog\Product::class, 'seller_id', 'user_id');
     }
 
+    public function kycSubmissions()
+    {
+        return $this->hasMany(SellerKycSubmission::class, 'seller_id', 'user_id');
+    }
+
+    public function latestKycSubmission()
+    {
+        return $this->hasOne(SellerKycSubmission::class, 'seller_id', 'user_id')->latestOfMany();
+    }
+
     public function reviews()
     {
         return $this->hasMany(\App\Models\Review\Review::class, 'seller_id', 'user_id');
@@ -226,6 +247,10 @@ class SellerProfile extends Model
 
     public function getStatusLabelAttribute(): string
     {
+        if ($this->is_suspended) {
+            return 'Suspendu';
+        }
+
         return $this->is_active ? 'Actif' : 'Inactif';
     }
 
@@ -285,7 +310,9 @@ class SellerProfile extends Model
     public function canPublishProducts(): bool
     {
         return $this->is_active
+            && !$this->is_suspended
             && $this->isKycVerified()
+            && ($this->user?->canAccessApplication() ?? false)
             && !$this->trashed();
     }
 
@@ -295,7 +322,7 @@ class SellerProfile extends Model
      */
     public function canRequestPayout(): bool
     {
-        if (!$this->is_active || !$this->isKycVerified()) {
+        if (!$this->is_active || $this->is_suspended || !$this->isKycVerified()) {
             return false;
         }
 
@@ -319,6 +346,20 @@ class SellerProfile extends Model
     public function scopeActive($query)
     {
         return $query->where('is_active', true);
+    }
+
+    public function scopePubliclyVisible($query)
+    {
+        return $query
+            ->active()
+            ->verified()
+            ->where('is_suspended', false)
+            ->whereHas('user', function ($userQuery) {
+                $userQuery
+                    ->where('is_active', true)
+                    ->where('account_status', 'active')
+                    ->whereHas('roles', fn ($roleQuery) => $roleQuery->where('name', 'seller'));
+            });
     }
 
     public function scopeVerified($query)

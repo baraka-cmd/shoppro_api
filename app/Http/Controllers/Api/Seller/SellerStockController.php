@@ -240,6 +240,8 @@ class SellerStockController extends Controller
 
             DB::beginTransaction();
 
+            Product::query()->lockForUpdate()->findOrFail($stock->product_id);
+            $stock = Stock::query()->lockForUpdate()->findOrFail($stock->id);
             $oldQuantity = (int) $stock->quantity;
             $newQuantity = (int) $validated['quantity'];
             $difference = $newQuantity - $oldQuantity;
@@ -265,17 +267,7 @@ class SellerStockController extends Controller
             // ============================================
             // 2. Synchroniser products.stock (CRITIQUE)
             // ============================================
-            $product = Product::find($stock->product_id);
-            if ($product) {
-                // Recalculer le stock total du produit (somme de tous les entrepôts)
-                $totalStock = Stock::where('product_id', $product->id)
-                    ->where('is_active', true)
-                    ->sum('available_quantity');
-
-                $product->update([
-                    'stock' => max(0, (int) $totalStock),
-                ]);
-            }
+            Stock::syncCatalogQuantities($stock->product_id, $stock->product_variant_id);
 
             // ============================================
             // 3. Créer le mouvement de stock (audit)

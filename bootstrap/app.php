@@ -25,6 +25,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'user.active'   => \App\Http\Middleware\EnsureUserIsActive::class,
             'seller.active' => \App\Http\Middleware\EnsureSellerIsActive::class,
             'ownership'     => \App\Http\Middleware\EnsureSellerOwnership::class,
+            'admin.panel'   => \App\Http\Middleware\CheckAdminPanelAccess::class,
+            'admin.permission' => \App\Http\Middleware\CheckAdminPermission::class,
         ]);
 
         // ============================================

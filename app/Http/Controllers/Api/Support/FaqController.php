@@ -19,19 +19,27 @@ class FaqController extends Controller
     public function index(Request $request): JsonResponse
     {
         try {
+            $data = $request->validate([
+                'category_id' => ['nullable', 'integer', 'exists:faq_categories,id'],
+                'category' => ['nullable', 'string', 'max:180'],
+                'popular' => ['nullable', 'boolean'],
+                'search' => ['nullable', 'string', 'max:100'],
+            ]);
             $query = Faq::active()
-                ->with('category')
+                ->with('faqCategory')
+                ->whereHas('faqCategory', fn ($category) => $category->where('is_active', true))
+                ->whereIn('audience', $this->visibleAudiences($request))
                 ->ordered();
 
             // Filtre par catégorie
-            if ($request->has('category_id')) {
-                $query->where('faq_category_id', $request->category_id);
+            if (!empty($data['category_id'])) {
+                $query->where('faq_category_id', $data['category_id']);
             }
 
             // Filtre par slug de catégorie
-            if ($request->has('category')) {
+            if (!empty($data['category'])) {
                 $query->whereHas('category', function ($q) use ($request) {
-                    $q->where('slug', $request->category);
+                    $q->where('slug', $request->query('category'));
                 });
             }
 
@@ -41,8 +49,8 @@ class FaqController extends Controller
             }
 
             // Recherche
-            if ($request->has('search') && !empty($request->search)) {
-                $search = $request->search;
+            if (!empty($data['search'])) {
+                $search = $data['search'];
                 $query->where(function ($q) use ($search) {
                     $q->where('question', 'LIKE', "%{$search}%")
                       ->orWhere('answer', 'LIKE', "%{$search}%");
@@ -73,11 +81,13 @@ class FaqController extends Controller
      * @param int $id
      * @return JsonResponse
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
         try {
             $faq = Faq::active()
-                ->with('category')
+                ->with('faqCategory')
+                ->whereHas('faqCategory', fn ($category) => $category->where('is_active', true))
+                ->whereIn('audience', $this->visibleAudiences($request))
                 ->findOrFail($id);
 
             // Incrémenter le compteur de vues
@@ -104,10 +114,13 @@ class FaqController extends Controller
      * @param int $id
      * @return JsonResponse
      */
-    public function markHelpful(int $id): JsonResponse
+    public function markHelpful(Request $request, int $id): JsonResponse
     {
         try {
-            $faq = Faq::active()->findOrFail($id);
+            $faq = Faq::active()
+                ->whereHas('faqCategory', fn ($category) => $category->where('is_active', true))
+                ->whereIn('audience', $this->visibleAudiences($request))
+                ->findOrFail($id);
             $faq->incrementHelpful();
 
             return response()->json([
@@ -125,5 +138,23 @@ class FaqController extends Controller
                 'error' => $e->getMessage(),
             ], 404);
         }
+
+    }
+
+    private function visibleAudiences(Request $request): array
+    {
+        $audiences = ['all'];
+        $user = $request->user();
+        if ($user?->hasRole('client')) {
+            $audiences[] = 'client';
+        }
+        if ($user?->hasRole('seller')) {
+            $audiences[] = 'seller';
+        }
+        if ($user?->hasRole('delivery_driver')) {
+            $audiences[] = 'delivery_driver';
+        }
+
+        return $audiences;
     }
 }

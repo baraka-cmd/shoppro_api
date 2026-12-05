@@ -5,6 +5,7 @@ namespace App\Models\Order;
 use Illuminate\Database\Eloquent\Model;
 use App\Models\Catalog\Product;
 use App\Models\Catalog\ProductVariant;
+use App\Models\Catalog\Stock;
 use App\Models\Seller\SellerProfile;
 
 class OrderItem extends Model
@@ -123,11 +124,27 @@ class OrderItem extends Model
 
     public function restockPurchasedQuantity(): void
     {
+        $userId = $this->relationLoaded('order') ? $this->order?->user_id : null;
+        if (Stock::restockCancelledSale(
+            (int) $this->product_id,
+            $this->product_variant_id === null ? null : (int) $this->product_variant_id,
+            (int) $this->quantity,
+            $userId === null ? null : (int) $userId,
+            Stock::orderLineReference(
+                (int) $this->order_id,
+                (int) $this->product_id,
+                $this->product_variant_id === null ? null : (int) $this->product_variant_id,
+            ),
+        )) {
+            return;
+        }
+
         if ($this->product_variant_id !== null) {
             $variant = ProductVariant::withTrashed()->find($this->product_variant_id);
             if ($variant) {
                 $variant->incrementStock((int) $this->quantity);
             }
+            $this->product?->incrementStock((int) $this->quantity);
             return;
         }
 

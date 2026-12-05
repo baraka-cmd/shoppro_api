@@ -110,15 +110,6 @@ class StoreController extends Controller
 
     private function publicStores(): Builder
     {
-        return SellerProfile::query()
-            ->active()
-            ->verified()
-            ->whereHas('user', function (Builder $userQuery) {
-                $userQuery
-                    ->where('is_active', true)
-                    ->whereHas('roles', function (Builder $roleQuery) {
-                        $roleQuery->where('name', 'seller');
-                    });
-            });
+        return SellerProfile::query()->publiclyVisible();
     }
 }

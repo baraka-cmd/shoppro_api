@@ -7,6 +7,8 @@ use App\Http\Requests\Api\Seller\UpdateSellerProfileRequest;
 use App\Http\Requests\Api\Seller\SubmitKycRequest;
 use App\Http\Resources\Api\Seller\SellerProfileResource;
 use App\Models\Seller\SellerProfile;
+use App\Models\Seller\SellerKycSubmission;
+use App\Services\Admin\SellerKycService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +41,10 @@ use Throwable;
  */
 class SellerProfileController extends Controller
 {
+    public function __construct(private readonly SellerKycService $kycService)
+    {
+    }
+
     /**
      * GET /api/v1/seller/profile
      *
@@ -252,85 +258,47 @@ class SellerProfileController extends Controller
      */
     public function submitKyc(SubmitKycRequest $request): JsonResponse
     {
-        try {
-            $profile = $this->resolveProfile($request);
+        $data = $request->validated();
+        $submission = $this->kycService->submit(
+            $request->user(),
+            $data,
+            [
+                'id_document' => $request->file('id_document'),
+                'business_license' => $request->file('business_license'),
+                'selfie' => $request->file('selfie'),
+            ]
+        );
+        $profile = $request->user()->sellerProfile()->with('latestKycSubmission')->firstOrFail();
 
-            // Vérification supplémentaire : éviter le spam de soumissions
-            if ($profile->kyc_status === 'verified') {
-                return $this->error(
-                    'Votre KYC est déjà validé.',
-                    Response::HTTP_CONFLICT
-                );
-            }
+        return $this->success(
+            'Votre dossier KYC a été soumis. Vous serez informé de la décision.',
+            [
+                'submission_id' => $submission->id,
+                'reference' => $submission->reference,
+                'status' => $submission->status,
+                'seller_profile' => new SellerProfileResource($profile->load('user')),
+            ],
+            Response::HTTP_CREATED
+        );
+    }
 
-            // Si le KYC est déjà pending avec un document soumis,
-            // on empêche la re-soumission tant que l'admin n'a pas statué
-            // (on vérifie via un flag ou la présence d'un fichier KYC)
-            // → À adapter selon si tu ajoutes une colonne `kyc_submitted_at`
+    public function kycStatus(Request $request): JsonResponse
+    {
+        $profile = $this->resolveProfile($request);
+        $submission = $profile->latestKycSubmission;
 
-            DB::beginTransaction();
-
-            $data = $request->validated();
-
-            // Stocker les fichiers
-            $idDocumentPath = $request->file('id_document')->store(
-                "sellers/{$profile->user_id}/kyc",
-                'public'
-            );
-
-            $businessLicensePath = null;
-            if ($request->hasFile('business_license')) {
-                $businessLicensePath = $request->file('business_license')->store(
-                    "sellers/{$profile->user_id}/kyc",
-                    'public'
-                );
-            }
-
-            $selfiePath = null;
-            if ($request->hasFile('selfie')) {
-                $selfiePath = $request->file('selfie')->store(
-                    "sellers/{$profile->user_id}/kyc",
-                    'public'
-                );
-            }
-
-            // Mettre à jour le profil avec le statut pending
-            // (les fichiers sont stockés mais le statut reste pending
-            //  jusqu'à validation admin)
-            $profile->update([
-                'kyc_status'           => 'pending',
-                'kyc_rejection_reason' => null,
-                'kyc_verified_at'      => null,
-            ]);
-
-            DB::commit();
-
-            Log::info('KYC soumis pour vérification', [
-                'profile_id'  => $profile->id,
-                'user_id'     => $profile->user_id,
-                'id_type'     => $data['id_type'] ?? null,
-                'has_license' => !is_null($businessLicensePath),
-                'has_selfie'  => !is_null($selfiePath),
-            ]);
-
-            return $this->success(
-                'Votre KYC a été soumis. Notre équipe le vérifiera sous 24-48h.',
-                new SellerProfileResource($profile->fresh()),
-                Response::HTTP_OK
-            );
-        } catch (Throwable $e) {
-            DB::rollBack();
-
-            Log::error('SellerProfileController::submitKyc', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-
-            return $this->error(
-                'Impossible de soumettre le KYC : ' . $e->getMessage(),
-                Response::HTTP_INTERNAL_SERVER_ERROR
-            );
-        }
+        return $this->success('État du dossier KYC récupéré.', [
+            'kyc_status' => $profile->kyc_status,
+            'submission' => $submission ? [
+                'id' => $submission->id,
+                'reference' => $submission->reference,
+                'version' => $submission->version,
+                'status' => $submission->status,
+                'decision_reason' => $submission->decision_reason,
+                'submitted_at' => $submission->submitted_at?->toIso8601String(),
+                'reviewed_at' => $submission->reviewed_at?->toIso8601String(),
+            ] : null,
+        ]);
     }
 
     // ============================================

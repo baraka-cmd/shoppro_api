@@ -252,7 +252,7 @@ class CategoryController extends Controller
                 ], 422);
             }
 
-            $category->update($request->all());
+            $category->update($validator->validated());
 
             return response()->json([
                 'success' => true,

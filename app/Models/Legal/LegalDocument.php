@@ -4,6 +4,7 @@ namespace App\Models\Legal;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 class LegalDocument extends Model
@@ -33,6 +34,7 @@ class LegalDocument extends Model
         'version',
         'published_at',
         'is_active',
+        'status',
     ];
 
     /**
@@ -73,12 +75,18 @@ class LegalDocument extends Model
         return $query->where('is_active', true);
     }
 
+    public function versions(): HasMany
+    {
+        return $this->hasMany(LegalDocumentVersion::class, 'legal_document_id');
+    }
+
     /**
      * Scope : documents publiés.
      */
     public function scopePublished($query)
     {
         return $query->whereNotNull('published_at')
+                     ->whereIn('status', ['published', 'scheduled'])
                      ->where('published_at', '<=', now());
     }
 

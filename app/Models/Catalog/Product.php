@@ -154,16 +154,7 @@ class Product extends Model
             ->where(function (Builder $query) {
                 $query->whereNull('seller_id')
                     ->orWhereHas('sellerProfile', function (Builder $sellerQuery) {
-                        $sellerQuery
-                            ->active()
-                            ->verified()
-                            ->whereHas('user', function (Builder $userQuery) {
-                                $userQuery
-                                    ->where('is_active', true)
-                                    ->whereHas('roles', function (Builder $roleQuery) {
-                                        $roleQuery->where('name', 'seller');
-                                    });
-                            });
+                    $sellerQuery->publiclyVisible();
                     });
             });
     }

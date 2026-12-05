@@ -18,6 +18,7 @@ class Faq extends Model
      */
     protected $fillable = [
         'faq_category_id',
+        'audience',
         'question',
         'answer',
         'slug',
@@ -64,7 +65,7 @@ class Faq extends Model
     /**
      * La catégorie de cette FAQ.
      */
-    public function category(): BelongsTo
+    public function faqCategory(): BelongsTo
     {
         return $this->belongsTo(FaqCategory::class, 'faq_category_id');
     }

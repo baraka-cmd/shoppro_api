@@ -4,6 +4,9 @@ namespace App\Providers;
 
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 
 // Models
 use App\Models\User;
@@ -45,6 +48,19 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        RateLimiter::for('auth', function (Request $request) {
+            $email = strtolower(trim((string) $request->input('email', '')));
+            $credentialKey = hash(
+                'sha256',
+                $email . '|' . (string) $request->ip(),
+            );
+
+            return [
+                Limit::perMinute(30)->by('auth-ip:' . $request->ip()),
+                Limit::perMinute(5)->by('auth-credential:' . $credentialKey),
+            ];
+        });
+
         // ============================================
         // POLICIES
         // ============================================

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Dashboard;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Models\Admin\Setting;
 use App\Models\Catalog\Product;
 use App\Models\Catalog\Category;
 use App\Models\Catalog\Brand;
@@ -31,17 +32,17 @@ class DashboardController extends Controller
             // ============================================
             $totalRevenue = Order::where('payment_status', 'paid')->sum('total');
             $totalOrders = Order::count();
+            $paidOrders = Order::where('payment_status', 'paid')->count();
             $totalUsers = User::count();
             $totalProducts = Product::count();
             $totalCategories = Category::count();
             $totalBrands = Brand::count();
 
             // Panier moyen
-            $averageOrderValue = $totalOrders > 0 ? round($totalRevenue / $totalOrders, 2) : 0;
+            $averageOrderValue = $paidOrders > 0 ? round($totalRevenue / $paidOrders, 2) : 0;
 
             // Taux de conversion (commandes / visites)
-            $totalVisits = DB::table('admin_logs')->where('action', 'visit')->count();
-            $conversionRate = $totalVisits > 0 ? round(($totalOrders / $totalVisits) * 100, 2) : 0;
+            $conversionRate = null;
 
             // ============================================
             // DONNÉES DE GRAPHIQUES
@@ -282,7 +283,8 @@ class DashboardController extends Controller
                     'total_categories' => (int) $totalCategories,
                     'total_brands' => (int) $totalBrands,
                     'average_order_value' => (float) $averageOrderValue,
-                    'conversion_rate' => (float) $conversionRate,
+                    'conversion_rate' => $conversionRate,
+                    'conversion_rate_unavailable_reason' => 'Les visites clients de la marketplace ne sont pas encore mesurées.',
 
                     // Graphiques
                     'sales_by_day' => $salesByDay,
@@ -309,7 +311,6 @@ class DashboardController extends Controller
                     'pending_returns_count' => (int) $pendingReturnsCount,
 
                     // Performance
-                    'total_visits' => (int) $totalVisits,
                     'total_favorites' => (int) $totalFavorites,
                     'total_reviews' => (int) $totalReviews,
                     'average_rating' => (float) $averageRating,
@@ -938,34 +939,115 @@ class DashboardController extends Controller
      */
     public function salesReport(Request $request)
     {
+        $filters = $request->validate([
+            'start_date' => ['nullable', 'date'],
+            'end_date' => ['nullable', 'date', 'after_or_equal:start_date'],
+            'currency' => ['nullable', 'string', 'regex:/^[A-Z]{3,10}$/'],
+        ]);
+
         try {
-            $startDate = $request->query('start_date', now()->subDays(30)->toDateString());
-            $endDate = $request->query('end_date', now()->toDateString());
+            $startDate = $filters['start_date'] ?? now()->subDays(30)->toDateString();
+            $endDate = $filters['end_date'] ?? now()->toDateString();
+            if (\Illuminate\Support\Carbon::parse($startDate)
+                ->diffInDays(\Illuminate\Support\Carbon::parse($endDate)) > 366) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'end_date' => 'La période du rapport ne peut pas dépasser 366 jours.',
+                ]);
+            }
 
-            $totalRevenue = Order::where('payment_status', 'paid')
-                ->whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
-                ->sum('total');
+            $currency = $filters['currency'] ?? Setting::get('default_currency', 'FCFA');
+            $periodStart = $startDate . ' 00:00:00';
+            $periodEnd = $endDate . ' 23:59:59';
+            $payments = Payment::query()
+                ->where('status', 'completed')
+                ->whereNotNull('paid_at')
+                ->whereBetween('paid_at', [$periodStart, $periodEnd])
+                ->when($currency, fn ($query) => $query->where('currency', $currency));
+            $totalRevenue = (float) (clone $payments)->sum('amount');
+            $paidOrders = (int) (clone $payments)->distinct('order_id')->count('order_id');
 
-            $totalOrders = Order::whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])->count();
-            $paidOrders = Order::where('payment_status', 'paid')
-                ->whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
+            $refunds = DB::table('refunds')
+                ->join('payments', 'payments.id', '=', 'refunds.payment_id')
+                ->where('refunds.status', 'completed')
+                ->whereNotNull('refunds.completed_at')
+                ->whereBetween('refunds.completed_at', [$periodStart, $periodEnd])
+                ->when($currency, fn ($query) => $query->where('payments.currency', $currency));
+            $refundAmount = (float) (clone $refunds)->sum('refunds.total_refunded');
+
+            $orders = Order::query()
+                ->whereBetween('created_at', [$periodStart, $periodEnd])
+                ->when($currency, fn ($query) => $query->where('currency', $currency));
+            $totalOrders = (int) (clone $orders)->count();
+            $pendingOrders = (int) (clone $orders)->where('status', 'pending')
                 ->count();
-            $pendingOrders = Order::where('status', 'pending')
-                ->whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
+            $cancelledOrders = (int) (clone $orders)->where('status', 'cancelled')
                 ->count();
-            $cancelledOrders = Order::where('status', 'cancelled')
-                ->whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
+            $deliveredOrders = (int) (clone $orders)->where('status', 'delivered')
                 ->count();
-            $deliveredOrders = Order::where('status', 'delivered')
-                ->whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
+            $returnedOrders = (int) (clone $orders)->where('status', 'returned')
+                ->count();
+            $shippedOrders = (int) (clone $orders)->where('status', 'shipped')
                 ->count();
 
-            $averageOrderValue = $totalOrders > 0 ? round($totalRevenue / $totalOrders, 2) : 0;
-            $totalCustomers = User::whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])->count();
+            $paidOrderQuery = (clone $orders)->where('payment_status', 'paid');
+            $paidOrdersCreatedInPeriod = (int) (clone $paidOrderQuery)->count();
+            $averageOrderValue = $paidOrders > 0 ? round($totalRevenue / $paidOrders, 2) : 0;
+            $activeCustomers = (int) (clone $paidOrderQuery)
+                ->distinct('user_id')
+                ->count('user_id');
+            $totalCustomers = (int) User::query()
+                ->whereHas('roles', fn ($roles) => $roles->where('roles.name', 'client'))
+                ->count();
+            $newCustomers = (int) User::query()
+                ->whereHas('roles', fn ($roles) => $roles->where('roles.name', 'client'))
+                ->whereBetween('created_at', [$periodStart, $periodEnd])
+                ->count();
+            $loyalCustomers = (int) DB::table('orders as current_orders')
+                ->where('current_orders.payment_status', 'paid')
+                ->whereBetween('current_orders.created_at', [$periodStart, $periodEnd])
+                ->whereExists(function ($query) use ($periodStart) {
+                    $query->selectRaw('1')
+                        ->from('orders as previous_orders')
+                        ->whereColumn('previous_orders.user_id', 'current_orders.user_id')
+                        ->where('previous_orders.payment_status', 'paid')
+                        ->where('previous_orders.created_at', '<', $periodStart);
+                })
+                ->distinct()
+                ->count('current_orders.user_id');
+            $retentionRate = $activeCustomers > 0
+                ? round(($loyalCustomers / $activeCustomers) * 100, 2)
+                : 0;
+
             $totalItemsSold = DB::table('order_items')
                 ->join('orders', 'order_items.order_id', '=', 'orders.id')
-                ->whereBetween('orders.created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
+                ->where('orders.payment_status', 'paid')
+                ->whereBetween('orders.created_at', [$periodStart, $periodEnd])
+                ->when($currency, fn ($query) => $query->where('orders.currency', $currency))
                 ->sum('order_items.quantity');
+            $averageItemsPerOrder = $paidOrdersCreatedInPeriod > 0
+                ? round((float) $totalItemsSold / $paidOrdersCreatedInPeriod, 2)
+                : 0;
+
+            $topProduct = DB::table('order_items')
+                ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                ->where('orders.payment_status', 'paid')
+                ->whereBetween('orders.created_at', [$periodStart, $periodEnd])
+                ->when($currency, fn ($query) => $query->where('orders.currency', $currency))
+                ->select('order_items.product_name', DB::raw('SUM(order_items.quantity) as quantity'))
+                ->groupBy('order_items.product_name')
+                ->orderByDesc('quantity')
+                ->first();
+
+            $totalTax = (float) (clone $paidOrderQuery)->sum('tax');
+            $totalShipping = (float) (clone $paidOrderQuery)->sum('shipping_fee');
+            $totalDiscount = (float) (clone $paidOrderQuery)->sum('discount')
+                + (float) (clone $paidOrderQuery)->sum('coupon_discount');
+            $outOfStockProducts = (int) Stock::query()
+                ->where('is_active', true)
+                ->where('available_quantity', '<=', 0)
+                ->distinct('product_id')
+                ->count('product_id');
+            $activeProducts = (int) Product::query()->where('is_active', true)->count();
 
             return response()->json([
                 'success' => true,
@@ -975,18 +1057,40 @@ class DashboardController extends Controller
                     'start_date' => $startDate,
                     'end_date' => $endDate,
                     'generated_at' => now()->toIso8601String(),
-                    'total_revenue' => (float) $totalRevenue,
+                    'total_revenue' => $totalRevenue,
+                    'refund_amount' => $refundAmount,
+                    'net_revenue' => $totalRevenue - $refundAmount,
+                    'currency' => $currency ?? 'all',
+                    'revenue_basis' => 'completed payments by paid_at; refunds by completed_at',
+                    'order_metrics_basis' => 'orders created during the selected period',
+                    'inventory_metrics_basis' => 'current inventory snapshot',
                     'total_orders' => (int) $totalOrders,
                     'paid_orders' => (int) $paidOrders,
                     'pending_orders' => (int) $pendingOrders,
                     'cancelled_orders' => (int) $cancelledOrders,
                     'delivered_orders' => (int) $deliveredOrders,
+                    'returned_orders' => (int) $returnedOrders,
+                    'shipped_orders' => (int) $shippedOrders,
                     'average_order_value' => (float) $averageOrderValue,
                     'total_customers' => (int) $totalCustomers,
+                    'new_customers' => (int) $newCustomers,
+                    'active_customers' => (int) $activeCustomers,
+                    'loyal_customers' => (int) $loyalCustomers,
+                    'retention_rate' => (float) $retentionRate,
                     'total_items_sold' => (int) $totalItemsSold,
+                    'average_items_per_order' => (float) $averageItemsPerOrder,
+                    'active_products' => $activeProducts,
+                    'out_of_stock_products' => $outOfStockProducts,
+                    'top_product' => $topProduct?->product_name,
+                    'top_product_quantity' => (int) ($topProduct?->quantity ?? 0),
+                    'tax_revenue' => $totalTax,
+                    'shipping_revenue' => $totalShipping,
+                    'discount_amount' => $totalDiscount,
                 ],
             ], 200);
 
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
@@ -1004,22 +1108,19 @@ class DashboardController extends Controller
     public function performance()
     {
         try {
-            $totalVisits = DB::table('admin_logs')->where('action', 'visit')->count();
             $totalFavorites = DB::table('favorites')->count();
             $totalReviews = Review::count();
             $averageRating = Review::avg('rating') ?? 0;
             $totalOrders = Order::count();
-            $conversionRate = $totalVisits > 0 ? round(($totalOrders / $totalVisits) * 100, 2) : 0;
-
             return response()->json([
                 'success' => true,
                 'message' => 'Statistiques de performance récupérées',
                 'data' => [
-                    'total_visits' => (int) $totalVisits,
                     'total_favorites' => (int) $totalFavorites,
                     'total_reviews' => (int) $totalReviews,
                     'average_rating' => (float) $averageRating,
-                    'conversion_rate' => (float) $conversionRate,
+                    'conversion_rate' => null,
+                    'conversion_rate_unavailable_reason' => 'Les visites clients de la marketplace ne sont pas encore mesurées.',
                 ],
             ], 200);
 

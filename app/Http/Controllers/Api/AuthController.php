@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\Auth\RegisterRequest;
+use App\Http\Requests\Api\Auth\RegisterSellerRequest;
 use App\Http\Requests\Api\Auth\LoginRequest;
 use App\Http\Requests\Api\Auth\UpdateProfileRequest;
 use App\Http\Requests\Api\Auth\ChangePasswordRequest;
@@ -11,15 +12,21 @@ use App\Http\Requests\Api\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Api\Auth\ResetPasswordRequest;
 use App\Http\Resources\Api\Auth\UserResource;
 use App\Http\Resources\Api\Auth\AuthResource;
+use App\Http\Resources\Api\Seller\SellerProfileResource;
 use App\Models\User;
+use App\Models\Admin\SecurityEvent;
 use App\Models\User\UserProfile;
 use App\Models\User\Role;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Storage;
 use App\Models\RefreshToken;
+use App\Services\Auth\SellerRegistrationService;
+use Throwable;
 
 
 class AuthController extends Controller
@@ -31,67 +38,102 @@ class AuthController extends Controller
      * @return \Illuminate\Http\JsonResponse
      */
     public function register(RegisterRequest $request)
-{
-    try {
-        // Créer l'utilisateur
-        $user = User::create([
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-        ]);
+    {
+        try {
+            $result = DB::transaction(function () use ($request) {
+                $user = User::create([
+                    'name' => $request->name,
+                    'email' => $request->email,
+                    'password' => Hash::make($request->password),
+                ]);
 
-        // Créer le profil utilisateur
-        $user->profile()->create([
-            'first_name' => $request->first_name ?? null,
-            'last_name' => $request->last_name ?? null,
-            'phone' => $request->phone ?? null,
-            'language' => 'fr',
-            'currency' => 'FCFA',
-        ]);
+                $user->profile()->create([
+                    'first_name' => $request->first_name,
+                    'last_name' => $request->last_name,
+                    'phone' => $request->phone,
+                    'language' => 'fr',
+                    'currency' => 'FCFA',
+                ]);
 
-        // Assigner le rôle client par défaut
-        $clientRole = Role::where('name', 'client')->first();
-        if ($clientRole) {
-            $user->roles()->attach($clientRole->id);
+                $clientRole = Role::query()->where('name', 'client')->where('is_active', true)->firstOrFail();
+                $user->roles()->attach($clientRole->id);
+
+                $token = $user->createAuthToken('auth_token');
+                $refreshToken = RefreshToken::create([
+                    'user_id' => $user->id,
+                    'token' => RefreshToken::generateToken(),
+                    'device_name' => $request->input('device_name', 'unknown'),
+                    'device_type' => $request->input('device_type', 'mobile'),
+                    'ip_address' => $request->ip(),
+                    'user_agent' => $request->userAgent(),
+                    'expires_at' => now()->addDays(30),
+                    'is_active' => true,
+                ]);
+
+                $user->load('profile', 'roles.permissions');
+
+                return compact('user', 'token', 'refreshToken');
+            });
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Inscription réussie',
+                'data' => [
+                    'user' => new UserResource($result['user']),
+                    'token' => $result['token'],
+                    'refresh_token' => $result['refreshToken']->token,
+                    'expires_at' => $result['refreshToken']->expires_at->toISOString(),
+                ],
+            ], 201);
+        } catch (Throwable $exception) {
+            Log::error('Échec de l’inscription client', [
+                'error' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Erreur lors de l’inscription. Veuillez réessayer.',
+            ], 500);
         }
-
-        // Créer le token d'accès
-        $token = $user->createAuthToken('auth_token');
-
-        // Créer le refresh token
-        $refreshToken = RefreshToken::create([
-            'user_id' => $user->id,
-            'token' => RefreshToken::generateToken(),
-            'device_name' => $request->device_name ?? 'unknown',
-            'device_type' => $request->device_type ?? 'mobile',
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-            'expires_at' => now()->addDays(30),
-            'is_active' => true,
-        ]);
-
-        // Charger les relations
-        $user->load('profile', 'roles');
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Inscription réussie',
-            'data' => [
-                'user' => new UserResource($user),
-                'token' => $token,
-                'refresh_token' => $refreshToken->token,
-                'expires_at' => $refreshToken->expires_at->toISOString(),
-            ],
-        ], 201);
-
-    } catch (\Exception $e) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Erreur lors de l\'inscription',
-            'error' => $e->getMessage(),
-        ], 500);
     }
-}
+
+    public function registerSeller(
+        RegisterSellerRequest $request,
+        SellerRegistrationService $registrationService
+    ) {
+        try {
+            $result = $registrationService->register(
+                $request->validated(),
+                [
+                    'id_document' => $request->file('id_document'),
+                    'business_license' => $request->file('business_license'),
+                ],
+                $request->ip(),
+                $request->userAgent()
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Votre boutique a été créée.',
+                'data' => [
+                    'user' => new UserResource($result['user']),
+                    'seller_profile' => new SellerProfileResource($result['seller_profile']),
+                    'token' => $result['token'],
+                    'refresh_token' => $result['refresh_token'],
+                    'expires_at' => $result['expires_at'],
+                ],
+            ], 201);
+        } catch (Throwable $exception) {
+            Log::error('Échec de l’inscription vendeur', [
+                'error' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Erreur lors de la création de la boutique. Veuillez réessayer.',
+            ], 500);
+        }
+    }
 
     /**
      * Connexion d'un utilisateur
@@ -105,6 +147,21 @@ class AuthController extends Controller
         $user = User::where('email', $request->email)->first();
 
         if (!$user || !Hash::check($request->password, $user->password)) {
+            if ($user && ($user->isAdmin() || $user->hasRole('admin_staff'))) {
+                SecurityEvent::create([
+                    'user_id' => $user->id,
+                    'event_type' => 'admin_login_failed',
+                    'severity' => 'warning',
+                    'description' => 'Échec de connexion à un compte administratif.',
+                    'ip_address' => $request->ip(),
+                    'user_agent' => $request->userAgent(),
+                    'url' => $request->fullUrl(),
+                    'method' => $request->method(),
+                    'metadata' => ['account_type' => 'admin'],
+                    'created_at' => now(),
+                ]);
+            }
+
             return response()->json([
                 'success' => false,
                 'message' => 'Identifiants incorrects',
@@ -114,11 +171,20 @@ class AuthController extends Controller
             ], 401);
         }
 
-        if (!$user->is_active) {
+        $user->restoreExpiredSuspension();
+        if (!$user->canAccessApplication()) {
             return response()->json([
                 'success' => false,
-                'message' => 'Ce compte est désactivé.',
-                'code' => 'ACCOUNT_INACTIVE',
+                'message' => match ($user->account_status) {
+                    'suspended' => 'Ce compte est temporairement suspendu.',
+                    'banned' => 'Ce compte est banni.',
+                    default => 'Ce compte est désactivé.',
+                },
+                'code' => match ($user->account_status) {
+                    'suspended' => 'ACCOUNT_SUSPENDED',
+                    'banned' => 'ACCOUNT_BANNED',
+                    default => 'ACCOUNT_INACTIVE',
+                },
             ], 403);
         }
 
@@ -146,7 +212,7 @@ class AuthController extends Controller
             'is_active' => true,
         ]);
 
-        $user->load('profile', 'roles');
+        $user->load('profile', 'roles.permissions');
 
         return response()->json([
             'success' => true,
@@ -163,7 +229,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors de la connexion',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }
@@ -177,8 +243,26 @@ class AuthController extends Controller
     public function logout(Request $request)
     {
         try {
-            // Révoquer le token courant
-            $request->user()->currentAccessToken()->delete();
+            $request->validate([
+                'refresh_token' => 'nullable|string|max:500',
+            ]);
+
+            $user = $request->user();
+            $user->currentAccessToken()?->delete();
+
+            $refreshToken = $request->input('refresh_token');
+            if (is_string($refreshToken) && $refreshToken !== '') {
+                RefreshToken::query()
+                    ->where('user_id', $user->id)
+                    ->where('token', $refreshToken)
+                    ->active()
+                    ->get()
+                    ->each
+                    ->revoke();
+            } else {
+                // Older clients do not submit the refresh token on logout.
+                $user->revokeAllTokens();
+            }
 
             return response()->json([
                 'success' => true,
@@ -189,7 +273,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la déconnexion',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -215,7 +299,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la déconnexion',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -241,7 +325,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la récupération du profil',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -298,7 +382,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors de la mise à jour du profil',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }
@@ -330,19 +414,18 @@ class AuthController extends Controller
                 'password' => Hash::make($request->new_password),
             ]);
 
-            // Révoquer tous les tokens sauf le courant
-            $user->tokens()->where('id', '!=', $request->user()->currentAccessToken()->id)->delete();
+            $user->revokeAllTokens();
 
             return response()->json([
                 'success' => true,
-                'message' => 'Mot de passe changé avec succès',
+                'message' => 'Mot de passe changé. Veuillez vous reconnecter.',
             ], 200);
 
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors du changement de mot de passe',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -356,31 +439,21 @@ class AuthController extends Controller
     public function forgotPassword(ForgotPasswordRequest $request)
     {
         try {
-            $status = Password::sendResetLink(
-                $request->only('email')
-            );
-
-            if ($status === Password::RESET_LINK_SENT) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Lien de réinitialisation envoyé par email',
-                ], 200);
-            }
+            Password::sendResetLink($request->only('email'));
 
             return response()->json([
-                'success' => false,
-                'message' => 'Impossible d\'envoyer le lien de réinitialisation',
-                'errors' => [
-                    'email' => [__($status)],
-                ],
-            ], 400);
+                'success' => true,
+                'message' => 'Si un compte est associé à cette adresse, un lien de réinitialisation sera envoyé.',
+            ], 200);
 
         } catch (\Exception $e) {
+            report($e);
+
+            // Keep the response uniform to prevent account enumeration.
             return response()->json([
-                'success' => false,
-                'message' => 'Erreur lors de l\'envoi du lien',
-                'error' => $e->getMessage(),
-            ], 500);
+                'success' => true,
+                'message' => 'Si un compte est associé à cette adresse, un lien de réinitialisation sera envoyé.',
+            ], 200);
         }
     }
 
@@ -416,9 +489,9 @@ class AuthController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Impossible de réinitialiser le mot de passe',
+                'message' => 'Le lien de réinitialisation est invalide ou expiré.',
                 'errors' => [
-                    'token' => [__($status)],
+                    'token' => ['Le lien de réinitialisation est invalide ou expiré.'],
                 ],
             ], 400);
 
@@ -426,7 +499,6 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la réinitialisation',
-                'error' => $e->getMessage(),
             ], 500);
         }
     }
@@ -477,7 +549,7 @@ class AuthController extends Controller
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors de l\'upload de la photo',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }
@@ -503,7 +575,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Token invalide',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 401);
         }
     }
@@ -542,7 +614,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la vérification',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -580,7 +652,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de l\'envoi',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -613,7 +685,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la récupération',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -639,7 +711,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Utilisateur introuvable',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 404);
         }
     }
@@ -674,7 +746,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la mise à jour',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -705,7 +777,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors de la suppression',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -741,7 +813,7 @@ class AuthController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Erreur lors du changement de rôle',
-                'error' => $e->getMessage(),
+                'error' => 'Une erreur interne est survenue.',
             ], 500);
         }
     }
@@ -759,80 +831,80 @@ public function refreshToken(Request $request)
 {
     try {
         $request->validate([
-            'refresh_token' => 'required|string',
+            'refresh_token' => 'required|string|max:500',
         ]);
 
-        // Trouver le refresh token
-        $refreshToken = RefreshToken::where('token', $request->refresh_token)
-                                    ->active()
-                                    ->notExpired()
-                                    ->first();
-
-        if (!$refreshToken) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Refresh token invalide ou expiré',
-            ], 401);
-        }
-
-        // Récupérer l'utilisateur
-        $user = $refreshToken->user;
-
-        if (!$user) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Utilisateur introuvable',
-            ], 404);
-        }
-
-        if (!$user->is_active) {
-            $user->tokens()->delete();
-            RefreshToken::where('user_id', $user->id)
+        return DB::transaction(function () use ($request) {
+            $refreshToken = RefreshToken::query()
+                ->where('token', $request->input('refresh_token'))
                 ->active()
-                ->get()
-                ->each
-                ->revoke();
+                ->notExpired()
+                ->lockForUpdate()
+                ->first();
+
+            if (!$refreshToken) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Refresh token invalide ou expiré',
+                ], 401);
+            }
+
+            $user = $refreshToken->user;
+            if (!$user) {
+                $refreshToken->revoke();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Utilisateur introuvable',
+                ], 401);
+            }
+
+            $user->restoreExpiredSuspension();
+            if (!$user->canAccessApplication()) {
+                $user->revokeAllTokens();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Ce compte ne peut pas ouvrir de session.',
+                    'code' => 'ACCOUNT_INACTIVE',
+                ], 403);
+            }
+
+            // Consume the old token before issuing its replacement.
+            $refreshToken->markAsUsed();
+
+            $newAccessToken = $user->createAuthToken('auth_token');
+            $newRefreshToken = RefreshToken::create([
+                'user_id' => $user->id,
+                'token' => RefreshToken::generateToken(),
+                'device_name' => $request->input(
+                    'device_name',
+                    $refreshToken->device_name,
+                ),
+                'device_type' => $request->input(
+                    'device_type',
+                    $refreshToken->device_type,
+                ),
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+                'expires_at' => now()->addDays(30),
+                'is_active' => true,
+            ]);
 
             return response()->json([
-                'success' => false,
-                'message' => 'Ce compte est désactivé.',
-                'code' => 'ACCOUNT_INACTIVE',
-            ], 403);
-        }
-
-        // Révoquer l'ancien token
-        $refreshToken->markAsUsed();
-
-        // Créer un nouveau token d'accès
-        $newAccessToken = $user->createAuthToken('auth_token');
-
-        // Créer un nouveau refresh token
-        $newRefreshToken = RefreshToken::create([
-            'user_id' => $user->id,
-            'token' => RefreshToken::generateToken(),
-            'device_name' => $request->device_name ?? $refreshToken->device_name,
-            'device_type' => $request->device_type ?? $refreshToken->device_type,
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-            'expires_at' => now()->addDays(30),
-            'is_active' => true,
-        ]);
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Token rafraîchi avec succès',
-            'data' => [
-                'token' => $newAccessToken,
-                'refresh_token' => $newRefreshToken->token,
-                'expires_at' => now()->addDays(30)->toISOString(),
-            ],
-        ], 200);
+                'success' => true,
+                'message' => 'Token rafraîchi avec succès',
+                'data' => [
+                    'token' => $newAccessToken,
+                    'refresh_token' => $newRefreshToken->token,
+                    'expires_at' => $newRefreshToken->expires_at->toISOString(),
+                ],
+            ], 200);
+        });
 
     } catch (\Exception $e) {
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors du rafraîchissement du token',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }
@@ -870,7 +942,7 @@ public function revokeRefreshToken(Request $request)
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors de la révocation',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }
@@ -901,7 +973,7 @@ public function revokeAllRefreshTokens(Request $request)
         return response()->json([
             'success' => false,
             'message' => 'Erreur lors de la révocation',
-            'error' => $e->getMessage(),
+            'error' => 'Une erreur interne est survenue.',
         ], 500);
     }
 }

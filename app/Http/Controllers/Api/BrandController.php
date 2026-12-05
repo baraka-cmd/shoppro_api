@@ -251,7 +251,7 @@ class BrandController extends Controller
                 ], 422);
             }
 
-            $brand->update($request->all());
+            $brand->update($validator->validated());
 
             return response()->json([
                 'success' => true,

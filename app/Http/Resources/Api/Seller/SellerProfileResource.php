@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\Seller;
 
+use App\Models\Order\OrderItem;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -45,6 +46,8 @@ class SellerProfileResource extends JsonResource
             'user_id'    => $profile->user_id,
             'shop_name'  => $profile->shop_name,
             'shop_slug'  => $profile->shop_slug,
+            'shop_category' => $profile->shop_category,
+            'seller_type' => $profile->seller_type,
 
             // ============================================
             // IDENTITÉ VISUELLE
@@ -83,6 +86,12 @@ class SellerProfileResource extends JsonResource
             'kyc_rejection_reason' => $profile->kyc_status === 'rejected'
                 ? $profile->kyc_rejection_reason
                 : null,
+            'kyc_submission_status' => $profile->latestKycSubmission?->status,
+            'kyc_feedback' => in_array(
+                $profile->latestKycSubmission?->status,
+                ['correction_requested', 'rejected'],
+                true
+            ) ? $profile->latestKycSubmission?->decision_reason : null,
 
             // ============================================
             // FINANCE
@@ -107,6 +116,20 @@ class SellerProfileResource extends JsonResource
             'products_count' => (int) $profile->products_count,
             'orders_count'   => (int) $profile->orders_count,
             'sales_count'    => (int) $profile->sales_count,
+            'shipped_orders_count' => OrderItem::query()
+                ->where(function ($ownership) use ($profile) {
+                    $ownership->where('seller_id', $profile->user_id)
+                        ->orWhereHas('product', fn ($product) => $product->where('seller_id', $profile->user_id));
+                })
+                ->where(function ($statuses) {
+                    $statuses->where('seller_status', 'shipped')
+                        ->orWhere(function ($legacy) {
+                            $legacy->whereNull('seller_status')
+                                ->where('item_status', 'shipped');
+                        });
+                })
+                ->distinct()
+                ->count('order_id'),
             'reviews_count'  => (int) $profile->reviews_count,
 
             'average_rating'          => (float) $profile->average_rating,
@@ -116,6 +139,7 @@ class SellerProfileResource extends JsonResource
             // STATUTS
             // ============================================
             'is_active'   => (bool) $profile->is_active,
+            'is_suspended' => (bool) $profile->is_suspended,
             'is_featured' => (bool) $profile->is_featured,
             'is_verified' => (bool) $profile->is_verified,
             'status_label'=> $profile->status_label,

@@ -552,7 +552,7 @@ class ProductController extends Controller
                 ], 422);
             }
 
-            $product->update($request->all());
+            $product->update($validator->validated());
 
             return response()->json([
                 'success' => true,

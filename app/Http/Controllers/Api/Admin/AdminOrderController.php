@@ -8,13 +8,18 @@ use App\Models\Order\OrderItem;
 use App\Models\Order\OrderStatusHistory;
 use App\Models\Order\OrderTracking;
 use App\Models\Payment\Payment;
+use App\Models\User;
+use App\Http\Resources\Api\Seller\PublicSellerResource;
 use App\Services\CustomerOrderNotificationService;
 use App\Services\SellerOrderStatusService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class AdminOrderController extends Controller
 {
+    private const SORTABLE_COLUMNS = ['created_at', 'order_number', 'status', 'payment_status', 'total'];
+
     public function __construct(
         private readonly SellerOrderStatusService $statusService,
         private readonly CustomerOrderNotificationService $customerNotificationService,
@@ -30,28 +35,41 @@ class AdminOrderController extends Controller
      */
     public function index(Request $request)
     {
+        $filters = $request->validate([
+            'seller_id' => ['nullable', 'integer', 'exists:seller_profiles,user_id'],
+            'user_id' => ['nullable', 'integer', 'exists:users,id'],
+            'status' => ['nullable', Rule::in([
+                'pending', 'confirmed', 'processing', 'shipped',
+                'delivered', 'cancelled', 'refunded', 'returned',
+            ])],
+            'payment_status' => ['nullable', Rule::in([
+                'pending', 'paid', 'failed', 'refunded', 'partially_refunded',
+            ])],
+            'search' => ['nullable', 'string', 'max:120'],
+            'start_date' => ['nullable', 'date', 'required_with:end_date'],
+            'end_date' => ['nullable', 'date', 'required_with:start_date', 'after_or_equal:start_date'],
+            'sort_by' => ['nullable', Rule::in(self::SORTABLE_COLUMNS)],
+            'sort_direction' => ['nullable', Rule::in(['asc', 'desc'])],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'page' => ['nullable', 'integer', 'min:1'],
+        ]);
+
         try {
-            $perPage = $request->query('per_page', 20);
-            $page = $request->query('page', 1);
-
             $query = Order::with(['user', 'items', 'payments'])
-                ->orderByDesc('created_at');
+                ->when($filters['status'] ?? null, fn ($query, string $status) => $query->where('status', $status))
+                ->when($filters['payment_status'] ?? null, fn ($query, string $status) => $query->where('payment_status', $status))
+                ->when($filters['user_id'] ?? null, fn ($query, int $userId) => $query->where('user_id', $userId));
 
-            // Filtres
-            if ($request->has('status') && !empty($request->query('status'))) {
-                $query->where('status', $request->query('status'));
+            if (($filters['seller_id'] ?? null) !== null) {
+                $sellerId = (int) $filters['seller_id'];
+                $query->whereHas('items', function ($items) use ($sellerId) {
+                    $items->where('seller_id', $sellerId)
+                        ->orWhereHas('product', fn ($product) => $product->where('seller_id', $sellerId));
+                });
             }
 
-            if ($request->has('payment_status') && !empty($request->query('payment_status'))) {
-                $query->where('payment_status', $request->query('payment_status'));
-            }
-
-            if ($request->has('user_id')) {
-                $query->where('user_id', $request->query('user_id'));
-            }
-
-            if ($request->has('search') && !empty($request->query('search'))) {
-                $search = $request->query('search');
+            if (($filters['search'] ?? '') !== '') {
+                $search = trim($filters['search']);
                 $query->where(function ($q) use ($search) {
                     $q->where('order_number', 'LIKE', "%{$search}%")
                       ->orWhereHas('user', function ($uq) use ($search) {
@@ -61,19 +79,23 @@ class AdminOrderController extends Controller
                 });
             }
 
-            if ($request->has('start_date') && $request->has('end_date')) {
+            if (($filters['start_date'] ?? null) !== null) {
                 $query->whereBetween('created_at', [
-                    $request->query('start_date') . ' 00:00:00',
-                    $request->query('end_date') . ' 23:59:59',
+                    \Illuminate\Support\Carbon::parse($filters['start_date'])->startOfDay(),
+                    \Illuminate\Support\Carbon::parse($filters['end_date'])->endOfDay(),
                 ]);
             }
 
-            // Tri
-            $sortBy = $request->query('sort_by', 'created_at');
-            $sortDirection = $request->query('sort_direction', 'desc');
-            $query->orderBy($sortBy, $sortDirection);
+            $sortBy = $filters['sort_by'] ?? 'created_at';
+            $sortDirection = $filters['sort_direction'] ?? 'desc';
+            $query->orderBy($sortBy, $sortDirection)->orderBy('id', $sortDirection);
 
-            $orders = $query->paginate($perPage, ['*'], 'page', $page);
+            $orders = $query->paginate(
+                $filters['per_page'] ?? 20,
+                ['*'],
+                'page',
+                $filters['page'] ?? 1
+            );
 
             return response()->json([
                 'success' => true,
@@ -99,6 +121,38 @@ class AdminOrderController extends Controller
     }
 
     /**
+     * Vendeurs ayant déjà vendu au moins un article.
+     *
+     * Endpoint : GET /api/v1/admin/orders/sellers
+     */
+    public function sellers()
+    {
+        $sellerIds = OrderItem::query()
+            ->whereNotNull('seller_id')
+            ->select('seller_id')
+            ->distinct();
+
+        $sellers = User::query()
+            ->whereHas('sellerProfile')
+            ->whereIn('id', $sellerIds)
+            ->with('sellerProfile')
+            ->orderBy('name')
+            ->get(['id', 'name', 'email'])
+            ->map(fn (User $seller) => [
+                'id' => (int) $seller->id,
+                'name' => $seller->name,
+                'email' => $seller->email,
+                'store_name' => $seller->sellerProfile?->shop_name,
+            ])
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $sellers,
+        ]);
+    }
+
+    /**
      * Récupérer les détails d'une commande.
      *
      * Endpoint : GET /api/v1/admin/orders/{id}
@@ -111,9 +165,12 @@ class AdminOrderController extends Controller
             'items.product',
             'items.variant',
             'items.returns',
+            'items.publicSellerProfile',
             'payments',
             'statusHistory',
             'trackings',
+            'shipments.sellerProfile',
+            'shipments.items',
             'shippingAddress',
             'billingAddress',
         ])->find($id);
@@ -237,6 +294,15 @@ class AdminOrderController extends Controller
                         'variant_color' => $item->variant_color,
                         'variant_size' => $item->variant_size,
                         'item_status' => $item->item_status,
+                        'seller_id' => $item->seller_id === null ? null : (int) $item->seller_id,
+                        'seller_identity_known' => true,
+                        'seller' => $item->publicSellerProfile
+                            ? (new PublicSellerResource($item->publicSellerProfile))->resolve()
+                            : null,
+                        'seller_status' => $item->seller_status,
+                        'seller_accepted_at' => $item->seller_accepted_at?->toIso8601String(),
+                        'seller_shipped_at' => $item->seller_shipped_at?->toIso8601String(),
+                        'order_shipment_id' => $item->order_shipment_id,
                         'is_returned' => (bool) $item->is_returned,
                         'is_refunded' => (bool) $item->is_refunded,
                         'return_requests' => $item->returns->map(fn ($return) => [
@@ -251,6 +317,27 @@ class AdminOrderController extends Controller
                             'requested_at' => $return->requested_at?->toIso8601String(),
                             'reviewed_at' => $return->reviewed_at?->toIso8601String(),
                         ])->values()->all(),
+                    ];
+                })->values()->toArray(),
+
+                'shipments' => $order->shipments->map(function ($shipment) {
+                    return [
+                        'id' => (int) $shipment->id,
+                        'fulfillment_type' => $shipment->fulfillment_type,
+                        'seller_id' => $shipment->seller_id === null ? null : (int) $shipment->seller_id,
+                        'seller' => $shipment->sellerProfile
+                            ? (new PublicSellerResource($shipment->sellerProfile))->resolve()
+                            : null,
+                        'item_ids' => $shipment->items->pluck('id')->map(fn ($id) => (int) $id)->values(),
+                        'shipping_method' => $shipment->shipping_method,
+                        'shipping_fee' => (float) $shipment->shipping_fee,
+                        'status' => $shipment->status,
+                        'carrier' => $shipment->carrier,
+                        'tracking_number' => $shipment->tracking_number,
+                        'tracking_url' => $shipment->tracking_url,
+                        'estimated_delivery_at' => $shipment->estimated_delivery_at?->toIso8601String(),
+                        'shipped_at' => $shipment->shipped_at?->toIso8601String(),
+                        'delivered_at' => $shipment->delivered_at?->toIso8601String(),
                     ];
                 })->values()->toArray(),
 
@@ -955,43 +1042,82 @@ class AdminOrderController extends Controller
      */
     public function cancel(Request $request, $id)
     {
-        try {
-            $order = Order::find($id);
+        $validated = $request->validate([
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+        $reason = trim((string) ($validated['reason'] ?? '')) ?: 'Annulée par l’administrateur';
 
-            if (!$order) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Commande introuvable',
-                ], 404);
+        $order = DB::transaction(function () use ($id, $reason) {
+            $order = Order::query()->lockForUpdate()->findOrFail($id);
+            $items = OrderItem::query()
+                ->where('order_id', $order->id)
+                ->lockForUpdate()
+                ->get();
+            $shipments = $order->shipments()->lockForUpdate()->get();
+
+            if ($order->status === Order::STATUS_CANCELLED) {
+                return $order->fresh(['items', 'shipments']);
+            }
+
+            if (in_array($order->status, [
+                Order::STATUS_SHIPPED,
+                Order::STATUS_DELIVERED,
+                Order::STATUS_REFUNDED,
+                Order::STATUS_RETURNED,
+            ], true) || $shipments->contains(fn ($shipment) => in_array(
+                $shipment->status,
+                ['shipped', 'in_transit', 'out_for_delivery', 'partially_delivered', 'delivered'],
+                true,
+            ))) {
+                abort(409, 'Une commande déjà expédiée ne peut pas être annulée; utilisez le processus de retour.');
+            }
+
+            if ($items->isEmpty()) {
+                abort(409, 'La commande ne contient aucun article à annuler.');
             }
 
             $oldStatus = $order->status;
-            $order->status = 'cancelled';
-            $order->cancelled_at = now();
-            $order->cancellation_reason = $request->input('reason', 'Annulée par l\'administrateur');
-            $order->save();
+            foreach ($items as $item) {
+                $alreadyCancelled = $item->item_status === 'cancelled'
+                    || in_array($item->seller_status, ['cancelled', 'rejected'], true);
+                if (!$alreadyCancelled) {
+                    $item->restockPurchasedQuantity();
+                }
+
+                $item->update([
+                    'item_status' => 'cancelled',
+                    'seller_status' => $item->seller_id === null ? null : 'cancelled',
+                    'cancellation_reason' => $reason,
+                    'cancelled_at' => now(),
+                ]);
+            }
+
+            foreach ($shipments as $shipment) {
+                $shipment->update(['status' => 'cancelled']);
+            }
+
+            $order->update([
+                'status' => Order::STATUS_CANCELLED,
+                'cancelled_at' => now(),
+                'cancellation_reason' => $reason,
+            ]);
 
             OrderStatusHistory::create([
                 'order_id' => $order->id,
                 'user_id' => auth()->id(),
                 'old_status' => $oldStatus,
-                'new_status' => 'cancelled',
-                'note' => $request->input('reason', 'Commande annulée'),
+                'new_status' => Order::STATUS_CANCELLED,
+                'note' => $reason,
             ]);
 
-            return response()->json([
-                'success' => true,
-                'message' => 'Commande annulée avec succès',
-                'data' => $order,
-            ], 200);
+            return $order->fresh(['items', 'shipments']);
+        });
 
-        } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Erreur lors de l\'annulation de la commande',
-                'error' => $e->getMessage(),
-            ], 500);
-        }
+        return response()->json([
+            'success' => true,
+            'message' => 'Commande annulée avec succès',
+            'data' => $order,
+        ], 200);
     }
 
     /**

@@ -83,10 +83,49 @@ class Setting extends Model
      */
     public static function get(string $key, mixed $default = null): mixed
     {
-        return Cache::remember('setting_' . $key, 3600, function () use ($key, $default) {
-            $setting = self::where('key', $key)->where('is_active', true)->first();
-            return $setting ? $setting->typed_value : $default;
-        });
+        $hasUpcomingChange = SettingHistory::query()
+            ->where('setting_key', $key)
+            ->where('status', 'scheduled')
+            ->where('effective_at', '>', now())
+            ->exists();
+
+        if ($hasUpcomingChange) {
+            return self::resolveEffectiveValue($key, $default);
+        }
+
+        return Cache::remember(
+            'setting_' . $key,
+            3600,
+            fn () => self::resolveEffectiveValue($key, $default)
+        );
+    }
+
+    private static function resolveEffectiveValue(string $key, mixed $default): mixed
+    {
+        $setting = self::query()->where('key', $key)->where('is_active', true)->first();
+        if (!$setting) {
+            return $default;
+        }
+
+        $effectiveValue = SettingHistory::query()
+            ->where('setting_key', $key)
+            ->where('status', '!=', 'cancelled')
+            ->where(function ($query) {
+                $query->whereNull('effective_at')
+                    ->orWhere('effective_at', '<=', now());
+            })
+            ->orderByDesc('effective_at')
+            ->orderByDesc('id')
+            ->value('new_value');
+
+        if ($effectiveValue === null) {
+            return $setting->typed_value;
+        }
+
+        return (new self([
+            'value' => $effectiveValue,
+            'type' => $setting->type,
+        ]))->typed_value;
     }
 
     /**

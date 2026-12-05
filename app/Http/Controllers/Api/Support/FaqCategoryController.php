@@ -19,10 +19,11 @@ class FaqCategoryController extends Controller
     public function index(Request $request): JsonResponse
     {
         try {
+            $audiences = $this->visibleAudiences($request);
             $categories = FaqCategory::active()
                 ->ordered()
-                ->withCount(['faqs' => function ($query) {
-                    $query->where('is_active', true);
+                ->withCount(['faqs' => function ($query) use ($audiences) {
+                    $query->where('is_active', true)->whereIn('audience', $audiences);
                 }])
                 ->get();
 
@@ -47,14 +48,19 @@ class FaqCategoryController extends Controller
      * @param int $id
      * @return JsonResponse
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
         try {
+            $audiences = $this->visibleAudiences($request);
             $category = FaqCategory::active()
                 ->with(['faqs' => function ($query) {
                     $query->active()->ordered();
                 }])
                 ->findOrFail($id);
+            $category->setRelation(
+                'faqs',
+                $category->faqs->whereIn('audience', $audiences)->values()
+            );
 
             return response()->json([
                 'success' => true,
@@ -69,5 +75,22 @@ class FaqCategoryController extends Controller
                 'error' => $e->getMessage(),
             ], 404);
         }
+    }
+
+    private function visibleAudiences(Request $request): array
+    {
+        $audiences = ['all'];
+        $user = $request->user();
+        if ($user?->hasRole('client')) {
+            $audiences[] = 'client';
+        }
+        if ($user?->hasRole('seller')) {
+            $audiences[] = 'seller';
+        }
+        if ($user?->hasRole('delivery_driver')) {
+            $audiences[] = 'delivery_driver';
+        }
+
+        return $audiences;
     }
 }

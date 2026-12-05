@@ -22,7 +22,8 @@ use Symfony\Component\HttpFoundation\Response;
  *   - Bloquer un vendeur dont le compte a été soft-deleted
  *
  * Cas d'usage :
- *   Route::middleware(['auth:sanctum', 'role:seller,admin', 'seller.active'])->group(...)
+ *   `seller.active` exige KYC vérifié; `seller.active:false` permet seulement
+ *   les lectures du dashboard d'onboarding, tout en gardant les autres contrôles.
  *
  * Comportement :
  *   - Admin      : passe TOUJOURS (n'a pas besoin de profil vendeur)
@@ -46,7 +47,7 @@ class EnsureSellerIsActive
      * @param  \Closure(\Illuminate\Http\Request): (\Symfony\Component\HttpFoundation\Response)  $next
      * @return \Symfony\Component\HttpFoundation\Response
      */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string $requireKyc = 'true'): Response
     {
         $user = $request->user();
 
@@ -90,9 +91,9 @@ class EnsureSellerIsActive
         }
 
         // ============================================
-        // 5. VÉRIFICATION KYC
+        // 5. VÉRIFICATION KYC (sauf dashboard d'onboarding en lecture)
         // ============================================
-        if (!$profile->isKycVerified()) {
+        if ($requireKyc !== 'false' && !$profile->isKycVerified()) {
             $message = match ($profile->kyc_status) {
                 'pending'  => 'Votre KYC est en cours de vérification. Vous recevrez une notification dès validation.',
                 'rejected' => 'Votre KYC a été refusé. ' . ($profile->kyc_rejection_reason ?? 'Contactez le support.'),
@@ -108,9 +109,12 @@ class EnsureSellerIsActive
         // ============================================
         // 6. VÉRIFICATION COMPTE ACTIF
         // ============================================
-        if (!$profile->is_active) {
+        if (!$profile->is_active || $profile->is_suspended) {
             return $this->forbidden(
-                'Votre compte vendeur est désactivé. Contactez le support.'
+                $profile->is_suspended
+                    ? 'Votre boutique est temporairement suspendue.'
+                    : 'Votre compte vendeur est désactivé. Contactez le support.',
+                ['seller_status' => $profile->is_suspended ? 'suspended' : 'inactive']
             );
         }
 

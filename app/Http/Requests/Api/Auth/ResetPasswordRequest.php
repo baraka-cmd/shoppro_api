@@ -26,7 +26,7 @@ class ResetPasswordRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => 'required|string|email|exists:users,email',
+            'email' => 'required|string|email',
             'token' => 'required|string',
             'password' => 'required|string|min:8|confirmed',
             'password_confirmation' => 'required|string|min:8',
@@ -43,7 +43,6 @@ class ResetPasswordRequest extends FormRequest
         return [
             'email.required' => 'L\'adresse email est obligatoire',
             'email.email' => 'L\'adresse email est invalide',
-            'email.exists' => 'Aucun compte n\'est associé à cette adresse email',
             
             'token.required' => 'Le jeton de réinitialisation est obligatoire',
             'token.string' => 'Le jeton doit être une chaîne de caractères',

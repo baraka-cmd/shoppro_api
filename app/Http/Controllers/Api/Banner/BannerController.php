@@ -218,7 +218,7 @@ class BannerController extends Controller
                 ], 422);
             }
 
-            $banner->update($request->all());
+            $banner->update($validator->validated());
 
             return response()->json([
                 'success' => true,

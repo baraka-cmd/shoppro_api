@@ -25,8 +25,12 @@ class FaqResource extends JsonResource
             'sort_order' => $this->sort_order,
             'views_count' => $this->views_count,
             'helpful_count' => $this->helpful_count,
-            'category' => new FaqCategoryResource($this->whenLoaded('category')),
+            'category' => $this->when(
+                $this->resource->relationLoaded('faqCategory'),
+                fn () => new FaqCategoryResource($this->resource->getRelation('faqCategory'))
+            ),
             'faq_category_id' => $this->faq_category_id,
+            'audience' => $this->audience ?? 'all',
             'created_at' => $this->created_at?->format('Y-m-d H:i:s'),
             'updated_at' => $this->updated_at?->format('Y-m-d H:i:s'),
         ];

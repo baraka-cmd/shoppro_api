@@ -91,6 +91,9 @@ class RefreshToken extends Model
     {
         $this->update([
             'last_used_at' => now(),
+            'is_active' => false,
+            'is_revoked' => true,
+            'revoked_at' => now(),
         ]);
     }
 

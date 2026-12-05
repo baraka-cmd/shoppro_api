@@ -67,6 +67,8 @@ return [
 
     'timezone' => 'UTC',
 
+    'admin_root_user_id' => env('ADMIN_ROOT_USER_ID'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

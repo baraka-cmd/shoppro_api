@@ -9,6 +9,7 @@ use App\Models\Order\OrderShipment;
 use App\Models\Order\OrderStatusHistory;
 use App\Models\Catalog\Product;
 use App\Models\Catalog\ProductVariant;
+use App\Models\Catalog\Stock;
 use App\Models\Order\ShippingMethod;
 use App\Http\Resources\Api\Seller\PublicSellerResource;
 use App\Models\User\UserAddress;
@@ -455,8 +456,25 @@ class OrderController extends Controller
             // 8. DÉCRÉMENTER LE STOCK
             // ============================================
             foreach ($checkout['stock_deductions'] as $deduction) {
-                $model = $deduction['variant'] ?? $deduction['product'];
-                $model->decrement('stock', $deduction['quantity']);
+                $product = $deduction['product'];
+                $variant = $deduction['variant'];
+                $quantity = (int) $deduction['quantity'];
+                $inventoryTracked = Stock::consumeAvailableForSale(
+                    (int) $product->id,
+                    $variant?->id,
+                    $quantity,
+                    (int) $user->id,
+                    Stock::orderLineReference((int) $order->id, (int) $product->id, $variant?->id),
+                );
+
+                if (!$inventoryTracked) {
+                    if ($variant) {
+                        $variant->decrement('stock', $quantity);
+                        $product->decrement('stock', $quantity);
+                    } else {
+                        $product->decrement('stock', $quantity);
+                    }
+                }
             }
 
             DB::commit();
