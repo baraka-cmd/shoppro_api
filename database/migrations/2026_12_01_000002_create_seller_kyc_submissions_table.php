@@ -24,7 +24,7 @@ return new class extends Migration
             $table->timestamp('claimed_at')->nullable();
             $table->foreignId('reviewed_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamp('reviewed_at')->nullable();
-            $table->timestamp('submitted_at');
+            $table->timestamp('submitted_at')->useCurrent();
             $table->timestamps();
 
             $table->index(['seller_id', 'version']);
